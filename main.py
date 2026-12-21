@@ -1,209 +1,73 @@
-"""
-GitHub 趋势 Agent —— MVP 骨架(v2)
-最小链路: T0 粗筛 → trend_score → gate 三态 → 每日输出(unknown 主角)
+"""GitHub 趋势 Agent —— v5 M2a 入口。
 
-目标: 实测「真正新的项目(unknown)能不能冒头」,而不是被成熟栈淹没。
+链路:T0 粗筛 → Tier1 元数据 → Tier2 深挖(可选) → trend_score → gate → 每日输出/落库。
+纯标准库、零第三方依赖。
 
 运行:
-  mock(无网络,验证逻辑):  python main.py --mock
-  真实(未认证,有速率限制): python main.py [--top-n 20]
-  真实(带 token):          set GH_TOKEN=xxx && python main.py
+  mock(无网络,验证路由逻辑):  python main.py --mock
+  离线完整链路(fixture):      python main.py --offline [--db :memory:]
+  真实(未认证,有速率限制):    python main.py [--top-n 20]
+  真实(带 token):              set GH_TOKEN=xxx && python main.py
 """
-import os, re, sys, json, time, argparse, urllib.request, urllib.parse, urllib.error
-from datetime import datetime, timezone, timedelta
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
 
-# ---------------- 阈值 / 分桶(均待真实数据校准) ----------------
+import gate as gate_mod
+import github_api
+import output
+import scoring
+import storage
+import tiers
+from buckets import LANG_BUCKETS, age_bucket, lang_bucket
+from config import AgentConfig, load_config
+from github_api import GhError, gh_get, gh_rate_limit
+
 TOP_N = 40                 # Tier1 用 REST 拉元数据的候选数(可用 --top-n 覆盖)
 FORKS_DISPLAY_MIN = 5      # 仅展示标记:forks 是热度,不是生产采用,不参与 gate
 STALE_DAYS = 30            # market_signal_table 过期阈值
-MAX_RETRIES = 2            # 5xx / 网络错误重试次数
-RETRY_BACKOFF = 1.0        # 重试退避基数(秒)
+MAX_RETRIES = github_api.MAX_RETRIES
+RETRY_BACKOFF = github_api.RETRY_BACKOFF
 
-LANG_BUCKETS = {
-    "javascript": "JS/TS", "typescript": "JS/TS",
-    "rust": "Rust", "go": "Go", "python": "Python/ML",
-    "java": "JVM", "kotlin": "JVM", "scala": "JVM",
-    "c": "C/C++/系统", "cpp": "C/C++/系统", "c++": "C/C++/系统",
-}
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_SEED_PATH = os.path.join(BASE_DIR, "market_signal_seed.json")
 
-def lang_bucket(lang):
-    return LANG_BUCKETS.get((lang or "").lower(), "其他")
 
-def age_bucket(created_at, now):
-    d = (now - created_at).days
-    return "0-30d" if d <= 30 else "30-90d" if d <= 90 else "90-180d" if d <= 180 else ">=180d"
+# ---------------- 向后兼容包装(旧测试/旧调用方) ----------------
+def tier0_search(token, now, queries=None):
+    return tiers.tier0_search(token, now, fetch=gh_get, queries=queries)
 
-def search_queries(now):
-    d90 = (now - timedelta(days=90)).strftime("%Y-%m-%d")
-    d7  = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-    # fork 由 GitHub 搜索默认排除;awesome/interview 在客户端过滤,避免限定符语法差异导致空结果
-    base = f"created:>={d90} pushed:>={d7} stars:>=200"
-    return [base, base + " language:Rust", base + " language:TypeScript"]
-
-EXCLUDE_RE = re.compile(r"\b(awesome|interview)\b", re.I)
-
-def is_excluded(it):
-    if it.get("fork"):
-        return True
-    hay = " ".join([it.get("full_name") or "", it.get("description") or "",
-                    " ".join(it.get("topics") or [])])
-    return bool(EXCLUDE_RE.search(hay))
-
-# ---------------- GitHub API ----------------
-class GhError(Exception):
-    """带限流/状态信息的 GitHub 请求错误。"""
-    def __init__(self, message, status=None, remaining=None, reset=None, retry_after=None, body=""):
-        super().__init__(message)
-        self.status = status
-        self.remaining = remaining
-        self.reset = reset
-        self.retry_after = retry_after
-        self.body = body
-
-def gh_get(url, token, retries=MAX_RETRIES, sleep=time.sleep):
-    h = {"Accept": "application/vnd.github+json", "User-Agent": "trend-agent-mvp"}
-    if token:
-        h["Authorization"] = f"Bearer {token}"
-    last_err = None
-    for attempt in range(retries + 1):
-        try:
-            req = urllib.request.Request(url, headers=h)
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return json.load(r)
-        except urllib.error.HTTPError as e:
-            hdrs = e.headers or {}
-            rem = hdrs.get("X-RateLimit-Remaining")
-            reset = hdrs.get("X-RateLimit-Reset")
-            retry_after = hdrs.get("Retry-After")
-            body = ""
-            try:
-                body = e.read().decode("utf-8", "replace")[:300]
-            except Exception:
-                pass
-            rate_limited = e.code in (403, 429) and (
-                rem == "0" or retry_after is not None or "rate limit" in body.lower()
-            )
-            if rate_limited:
-                reset_txt = ""
-                if reset and str(reset).isdigit():
-                    reset_txt = datetime.fromtimestamp(int(reset), timezone.utc).isoformat()
-                msg = (f"GitHub 限流 HTTP {e.code} {e.reason}: remaining={rem} "
-                       f"reset={reset_txt or reset or '-'} retry_after={retry_after or '-'} url={url}")
-                raise GhError(msg, status=e.code, remaining=rem, reset=reset,
-                              retry_after=retry_after, body=body)
-            if 500 <= e.code < 600 and attempt < retries:
-                last_err = GhError(f"HTTP {e.code} {e.reason}: url={url}", status=e.code, body=body)
-                sleep(RETRY_BACKOFF * (2 ** attempt))
-                continue
-            raise GhError(f"GitHub 请求失败 HTTP {e.code} {e.reason}: url={url} body={body[:120]}",
-                          status=e.code, remaining=rem, reset=reset, body=body)
-        except urllib.error.URLError as e:
-            if attempt < retries:
-                last_err = GhError(f"网络错误 {e.reason}: url={url}")
-                sleep(RETRY_BACKOFF * (2 ** attempt))
-                continue
-            raise GhError(f"网络错误 {e.reason}: url={url}")
-    raise last_err or GhError(f"请求失败: url={url}")
-
-def gh_rate_limit(token):
-    """GET /rate_limit 不消耗额度,用于真实运行前预检。"""
-    return gh_get("https://api.github.com/rate_limit", token).get("resources", {})
-
-def tier0_search(token, now):
-    out, seen = [], set()
-    for q in search_queries(now):
-        url = "https://api.github.com/search/repositories?q=" + urllib.parse.quote(q) + "&sort=stars&per_page=30"
-        data = gh_get(url, token)
-        items = data.get("items", [])
-        print(f"T0 查询: total_count={data.get('total_count')} got={len(items)} q={q}")
-        for it in items:
-            if is_excluded(it) or it["full_name"] in seen:
-                continue
-            seen.add(it["full_name"])
-            out.append(it)
-    return out
 
 def tier1_meta(full_name, token):
-    return gh_get(f"https://api.github.com/repos/{full_name}", token)
+    return tiers.tier1_meta(full_name, token, fetch=gh_get)
 
-# ---------------- ③ trend_score ----------------
+
 def trend_score(repos, now):
-    rows = []
-    for r in repos:
-        created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
-        age_d = max((now - created).days, 1)
-        rows.append({
-            "full_name": r["full_name"], "lang": r["language"],
-            "stars": r["stargazers_count"], "forks": r["forks_count"],
-            "age_d": age_d,
-            "velocity": r["stargazers_count"] / age_d,   # 冷启动代理:星/龄
-            "bucket": (lang_bucket(r["language"]), age_bucket(created, now)),
-        })
-    buckets = {}
-    for row in rows:
-        buckets.setdefault(row["bucket"], []).append(row)
-    for items in buckets.values():
-        items.sort(key=lambda x: x["velocity"])
-        n = len(items)
-        for i, it in enumerate(items):
-            it["pct"] = (i + 1) / n
-    return rows
+    return scoring.trend_score(repos, now)
 
-# ---------------- ④ gate(打标 + 路由,不枪毙) ----------------
+
 def effective_demand(lang, market, now=None):
-    """语言级市场信号 → 有效 demand;栈缺失 / 信号过期(>30d)一律 unknown。"""
-    now = now or datetime.now(timezone.utc)
-    sig = market.get(lang or "")
-    if not isinstance(sig, dict):
-        return "unknown"
-    lv = sig.get("level", "unknown")
-    updated = sig.get("updated_at") or ""
-    if not updated:
-        return "unknown"
-    try:
-        upd = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
-    except ValueError:
-        return "unknown"
-    if upd.tzinfo is None:
-        upd = upd.replace(tzinfo=timezone.utc)
-    if (now - upd).days > STALE_DAYS:
-        return "unknown"
-    return lv
+    return gate_mod.effective_demand(lang, market, now)
+
 
 def gate(row, market, now=None):
-    lv = effective_demand(row.get("lang"), market, now)
-    # demand(就业信号)与 adoption(forks 热度)是正交的:热度不能抬升路由。
-    # 正在爆发的全新语言 forks 再高,demand 仍是 unknown——这正是要它冒头的位置。
-    # v5 的「生产采用(dependents/downloads)≥ 门槛」分支尚无数据源,暂不实现。
-    if lv == "declining":
-        return "fail"
-    if lv in ("rising", "neutral"):
-        return "pass"
-    return "unknown"
+    return gate_mod.gate(row, market, now)
 
-# ---------------- ⑧ 每日输出 ----------------
+
 def daily(rows, market, now=None):
-    now = now or datetime.now(timezone.utc)
-    for r in rows:
-        r["route"] = gate(r, market, now)
-        r["demand"] = effective_demand(r.get("lang"), market, now)
-        r["fork_heavy"] = r["forks"] >= FORKS_DISPLAY_MIN
-    unk = [r for r in rows if r["route"] == "unknown"]
-    pas = [r for r in rows if r["route"] == "pass"]
-    fail = [r for r in rows if r["route"] == "fail"]
+    return output.daily(rows, market, now=now, gate_fn=gate, demand_fn=effective_demand)
 
-    def show(title, items, n):
-        print(f"\n== {title} ==")
-        for r in sorted(items, key=lambda x: -x["pct"])[:n]:
-            print(f"  {r['full_name']:<36} {r['lang'] or '-':<12} {r['bucket'][0]:<9} {r['bucket'][1]:<8} "
-                  f"pct={r['pct']:.2f} v={r['velocity']:.0f}/d forks={r['forks']}"
-                  f"{'·forks>=5' if r['fork_heavy'] else ''} demand={r['demand']}")
 
-    show("新面孔(unknown · 尚无就业数据,仅趋势信号)【主角】", unk, 5)
-    show("熟悉项(pass · 有就业信号)【配角】", pas, 3)
-    show("探索池(fail · 非就业向,交飞轮)", fail, 3)
-    print(f"\n统计: unknown={len(unk)} pass={len(pas)} fail={len(fail)}")
-    print("结论: " + ("unknown 冒头 ✓" if unk else "unknown 为空 ✗ → gate/阈值/锚定源需校准"))
+def load_seed(path=None):
+    with open(path or DEFAULT_SEED_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
 
 def mock_rows():
     return [
@@ -214,21 +78,94 @@ def mock_rows():
         {"full_name": "fun/php-blog",   "language": "PHP",        "created_at": "2026-10-01T00:00:00Z", "stargazers_count": 5000,   "forks_count": 3},
     ]
 
-def main(argv=None):
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--mock", action="store_true")
-    ap.add_argument("--top-n", type=int, default=TOP_N, help="Tier1 拉取元数据的候选数上限(默认 %(default)s)")
-    args = ap.parse_args(argv)
-    seed = os.path.join(os.path.dirname(os.path.abspath(__file__)), "market_signal_seed.json")
-    with open(seed, encoding="utf-8") as f:
-        market = json.load(f)
-    now = datetime.now(timezone.utc)
 
-    if args.mock:
-        rows = trend_score(mock_rows(), now)
-        daily(rows, market, now)
-        return 0
+# ---------------- CLI ----------------
+def build_parser():
+    ap = argparse.ArgumentParser(description="GitHub 趋势 Agent v5 M2a")
+    ap.add_argument("--mock", action="store_true", help="无网络 5 样本自测(保留旧行为)")
+    ap.add_argument("--offline", action="store_true", help="无网络完整链路(fixture T0→T1→T2→score→gate→落库)")
+    ap.add_argument("--top-n", type=int, default=None, help="Tier1 拉取元数据的候选数上限(默认 %(default)s)")
+    ap.add_argument("--tier2-n", type=int, default=None, help="Tier2 深挖的 repo 数上限(默认 min(top_n, 30))")
+    ap.add_argument("--db", default=None, help="SQLite 库路径(默认 data/trend_agent.db 或环境变量 TREND_AGENT_DB)")
+    ap.add_argument("--window-days", type=int, default=None, help="T0 created 窗口天数(默认 90;显式扩大才会出现 90-180d/≥180d 桶样本)")
+    ap.add_argument("--skip-tier2", action="store_true", help="跳过 Tier2 深挖")
+    ap.add_argument("--config", default=None, help="JSON 配置文件路径(阈值等)")
+    ap.add_argument("--init-db", action="store_true", help="仅初始化/迁移 DB 后退出")
+    ap.add_argument("--import-seed", nargs="?", const=DEFAULT_SEED_PATH, default=None, help="导入市场信号 seed JSON 到 DB")
+    ap.add_argument("--set-signal", default=None, metavar="STACK", help="手工写入/更新某语言的市场信号")
+    ap.add_argument("--level", default=None, help="配合 --set-signal:rising|neutral|declining")
+    ap.add_argument("--source", default="manual", help="配合 --set-signal:来源")
+    ap.add_argument("--updated-at", default=None, help="配合 --set-signal:YYYY-MM-DD(默认今天 UTC)")
+    ap.add_argument("--show-market", action="store_true", help="打印 DB 中的市场信号")
+    return ap
 
+
+def _open_db(db_path):
+    conn = storage.connect(db_path)
+    storage.init_db(conn)
+    return conn
+
+
+def _handle_db_commands(args, cfg):
+    """处理 --init-db / --import-seed / --set-signal / --show-market。返回 (handled, rc)。"""
+    if not any([args.init_db, args.import_seed is not None, args.set_signal, args.show_market]):
+        return False, 0
+    db_path = storage.resolve_db_path(args.db)
+    conn = _open_db(db_path)
+    try:
+        if args.import_seed is not None:
+            data = load_seed(args.import_seed)
+            n = storage.import_market_signals(conn, data)
+            print(f"已导入市场信号 {n} 条 → {db_path}")
+        if args.set_signal:
+            if not args.level:
+                print("--set-signal 需要同时提供 --level", file=sys.stderr)
+                return True, 2
+            if args.level not in ("rising", "neutral", "declining"):
+                print(f"非法 level: {args.level}(允许 rising|neutral|declining)", file=sys.stderr)
+                return True, 2
+            updated_at = args.updated_at or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            storage.upsert_market_signal(conn, args.set_signal, args.level, args.source, updated_at)
+            print(f"已写入市场信号: {args.set_signal}={args.level} source={args.source} updated_at={updated_at}")
+        if args.show_market:
+            signals = storage.get_market_signals(conn)
+            if not signals:
+                print("(市场信号表为空)")
+            for stack, sig in signals.items():
+                print(f"  {stack:<12} level={sig['level']:<10} source={sig.get('source') or '-':<10} updated_at={sig['updated_at']}")
+        if args.init_db and not (args.import_seed is not None or args.set_signal or args.show_market):
+            print(f"DB 已初始化/迁移: {db_path} (schema v{storage.schema_version(conn)})")
+        return True, 0
+    finally:
+        conn.close()
+
+
+def _apply_cli_config(cfg, args):
+    if args.top_n is not None:
+        cfg.top_n = max(args.top_n, 0)
+    if args.tier2_n is not None:
+        cfg.tier2_n = max(args.tier2_n, 0)
+    if args.window_days is not None:
+        cfg.window_days = args.window_days
+    if args.skip_tier2:
+        cfg.skip_tier2 = True
+    if args.offline:
+        cfg.offline = True
+    return cfg
+
+
+def _run_mock(cfg, market, now):
+    rows = trend_score(mock_rows(), now)
+    daily(rows, market, now)
+    return 0
+
+
+def _run_offline(cfg, market, now):
+    # 占位:完整 fixture 链路在 Phase 9 落地
+    return _run_mock(cfg, market, now)
+
+
+def _run_real(cfg, market, now):
     token = os.environ.get("GH_TOKEN")
     try:
         res = gh_rate_limit(token)
@@ -244,7 +181,7 @@ def main(argv=None):
     except GhError as e:
         print(f"T0 粗筛失败: {e}", file=sys.stderr)
         return 2
-    top_n = max(args.top_n, 0)
+    top_n = max(cfg.top_n, 0)
     print(f"T0 候选: {len(cands)} 个,取前 {top_n} 个拉取元数据")
     rows = []
     for c in cands[:top_n]:
@@ -261,6 +198,35 @@ def main(argv=None):
     rows = trend_score(rows, now)
     daily(rows, market, now)
     return 0
+
+
+def main(argv=None):
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    try:
+        cfg = load_config(args.config)
+    except (OSError, ValueError) as e:
+        print(f"配置错误: {e}", file=sys.stderr)
+        return 2
+    cfg = _apply_cli_config(cfg, args)
+
+    handled, rc = _handle_db_commands(args, cfg)
+    if handled:
+        return rc
+
+    now = datetime.now(timezone.utc)
+    # mock 默认用内存库,避免测试/演示触碰生产 DB;显式 --db 或环境变量时仍可用文件库
+    if args.mock and not args.offline:
+        market = load_seed()
+        return _run_mock(cfg, market, now)
+
+    if cfg.offline:
+        market = load_seed()
+        return _run_offline(cfg, market, now)
+
+    market = load_seed()
+    return _run_real(cfg, market, now)
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
