@@ -157,6 +157,13 @@ def build_parser():
     ap.add_argument("--calibrate-enable", action="store_true", help="显式启用当前 ready 校准版本")
     ap.add_argument("--calibrate-disable", action="store_true", help="回退到 v5 基线权重(保留校准记录)")
     ap.add_argument("--calibration-show", action="store_true", help="显示校准状态与基线/校准权重")
+    # M3:调度(与 scheduler.py 等价;--loop 请直接运行 python scheduler.py --loop)
+    ap.add_argument("--scheduler-run-due", action="store_true", help="检查 due 并执行到期调度任务")
+    ap.add_argument("--scheduler-run-now", action="store_true", help="立即执行调度任务(忽略 due)")
+    ap.add_argument("--scheduler-task", action="append", choices=["daily", "weekly", "flywheel", "calibrate"],
+                    default=None, help="配合 --scheduler-run-now:只执行指定任务(可重复)")
+    ap.add_argument("--scheduler-status", action="store_true", help="显示调度状态")
+    ap.add_argument("--scheduler-now", default=None, help="调度假时钟/指定时间 ISO")
     return ap
 
 
@@ -372,6 +379,28 @@ def _handle_db_commands(args, cfg):
         conn.close()
 
 
+def _handle_scheduler_commands(args, cfg):
+    if not any([args.scheduler_run_due, args.scheduler_run_now, args.scheduler_status]):
+        return False, 0
+    import scheduler
+    try:
+        now = scheduler._parse_now(args.scheduler_now)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return True, 2
+    db_path = storage.resolve_db_path(args.db)
+    if args.scheduler_status:
+        print(json.dumps(scheduler.status(db_path, now=now, cfg=cfg),
+                         ensure_ascii=False, indent=2))
+    if args.scheduler_run_due:
+        res = scheduler.run_due(db_path, now=now, cfg=cfg)
+        print(scheduler.format_result(res))
+    if args.scheduler_run_now:
+        res = scheduler.run_now(db_path, now=now, cfg=cfg, tasks=args.scheduler_task)
+        print(scheduler.format_result(res))
+    return True, 0
+
+
 def _apply_cli_config(cfg, args):
     if args.top_n is not None:
         cfg.top_n = max(args.top_n, 0)
@@ -569,6 +598,10 @@ def main(argv=None):
     cfg.db_path = args.db or ""
 
     handled, rc = _handle_db_commands(args, cfg)
+    if handled:
+        return rc
+
+    handled, rc = _handle_scheduler_commands(args, cfg)
     if handled:
         return rc
 
