@@ -40,8 +40,9 @@ DEFAULT_SEED_PATH = os.path.join(BASE_DIR, "market_signal_seed.json")
 
 
 # ---------------- 向后兼容包装(旧测试/旧调用方) ----------------
-def tier0_search(token, now, queries=None):
-    return tiers.tier0_search(token, now, fetch=gh_get, queries=queries)
+def tier0_search(token, now, queries=None, window_days=90, budget=None):
+    return tiers.tier0_search(token, now, fetch=gh_get, queries=queries,
+                               window_days=window_days, budget=budget)
 
 
 def tier1_meta(full_name, token):
@@ -167,24 +168,36 @@ def _run_offline(cfg, market, now):
 
 def _run_real(cfg, market, now):
     token = os.environ.get("GH_TOKEN")
+    search_remaining = None
     try:
         res = gh_rate_limit(token)
         core = res.get("core", {})
         search = res.get("search", {})
+        search_remaining = search.get("remaining")
         print(f"限流预检: search remaining={search.get('remaining')}/{search.get('limit')} "
               f"reset={search.get('reset')} | core remaining={core.get('remaining')}/{core.get('limit')} "
               f"reset={core.get('reset')} | auth={'token' if token else 'anonymous'}")
     except GhError as e:
         print(f"限流预检失败(继续尝试): {e}", file=sys.stderr)
+    all_queries = tiers.build_queries(now, cfg.window_days)
+    plan = tiers.plan_queries(now, cfg.window_days, max_queries=cfg.search_max_queries,
+                              token=bool(token), search_remaining=search_remaining)
+    skipped = len(all_queries) - len(plan)
+    print(f"T0 查询计划: window_days={cfg.window_days} 年龄桶可达={tiers.reachable_age_buckets(cfg.window_days)} "
+          f"queries={len(plan)}/{len(all_queries)}" + (f" skipped={skipped}(受 Search 额度约束)" if skipped else ""))
     try:
-        cands = tier0_search(token, now)
+        cands = tier0_search(token, now, queries=[p["query"] for p in plan])
     except GhError as e:
         print(f"T0 粗筛失败: {e}", file=sys.stderr)
         return 2
     top_n = max(cfg.top_n, 0)
-    print(f"T0 候选: {len(cands)} 个,取前 {top_n} 个拉取元数据")
+    selected = tiers.select_candidates(cands, top_n, now)
+    shortfalls = tiers.quota_shortfalls(selected)
+    print(f"T0 候选: {len(cands)} 个,桶配额选择后 {len(selected)} 个,取前 {top_n} 个拉取元数据")
+    if shortfalls:
+        print(f"T0 桶配额未满(样本不足): {shortfalls}")
     rows = []
-    for c in cands[:top_n]:
+    for c in selected[:top_n]:
         try:
             rows.append(tier1_meta(c["full_name"], token))
             time.sleep(0.5)            # 尊重 60/hr 限流
