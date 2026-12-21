@@ -6,11 +6,14 @@
 """
 import json
 import os
+import re
 import urllib.parse
 import urllib.request
 
 ENV_LIBRARIES_IO_KEY = "LIBRARIES_IO_API_KEY"
+ENV_GH_TOKEN = "GH_TOKEN"
 LIBRARIES_IO_BASE = "https://libraries.io/api"
+GITHUB_DEPENDENTS_URL = "https://github.com/{owner}/{name}/network/dependents"
 
 
 class DependentsAdapter:
@@ -95,9 +98,89 @@ class LibrariesIoAdapter(DependentsAdapter):
         return {"dependents": count, "source": "libraries.io", "available": True, "error": None}
 
 
-def get_dependents_adapter(env=None, get_fn=None):
-    """按环境变量选择适配器;未配置时返回 NullDependentsAdapter(优雅降级)。"""
+def _fetch_dependents_html(url, token):
+    headers = {"Accept": "text/html", "User-Agent": "trend-agent-v5"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        raw = r.read()
+    return raw.decode("utf-8", "replace")
+
+
+def _parse_github_dependents(html):
+    """从 GitHub network/dependents 页解析 "Repositories/Used by" 计数(approximate)。"""
+    if not isinstance(html, str) or not html:
+        return None
+    # 1) dependents 页 "N Repositories" 计数(dependent_type=REPOSITORY 锚点附近)
+    m = re.search(r'dependent_type=REPOSITORY[^>]*>([\s\S]{0,500}?)([\d][\d,]*)\s+Repositories', html)
+    if m:
+        try:
+            return int(m.group(2).replace(",", ""))
+        except ValueError:
+            pass
+    # 2) "Used by" 计数
+    m = re.search(r'Used by\s*<span[^>]*title="([0-9][0-9,]*)"', html, re.S)
+    if m:
+        try:
+            return int(m.group(1).replace(",", ""))
+        except ValueError:
+            pass
+    # 3) 兜底:任意 "N Repositories"
+    m = re.search(r'([\d][\d,]*)\s+Repositories', html)
+    if m:
+        try:
+            return int(m.group(1).replace(",", ""))
+        except ValueError:
+            pass
+    return None
+
+
+class GitHubDependentsAdapter(DependentsAdapter):
+    """GitHub dependents 页抓取(approximate;有 GH_TOKEN 时启用)。
+
+    GitHub 没有公开 REST 端点给出 dependents 数量,这里抓 network/dependents 页的
+    "Repositories" 计数;解析失败返回缺失,不伪造 0。真实权威计数仍建议 libraries.io。
+    """
+
+    name = "github_html"
+
+    def __init__(self, token=None, html_fn=None, env=None):
+        env = os.environ if env is None else env
+        self._token = token if token is not None else env.get(ENV_GH_TOKEN)
+        self._html_fn = html_fn or _fetch_dependents_html
+
+    def configured(self):
+        return bool(self._token)
+
+    def fetch(self, full_name):
+        if not self.configured():
+            return {"dependents": None, "source": self.name, "available": False,
+                    "error": "未配置 GH_TOKEN,无法抓取 GitHub dependents 页"}
+        if not isinstance(full_name, str) or "/" not in full_name:
+            return {"dependents": None, "source": self.name, "available": False,
+                    "error": f"非法 repo: {full_name!r}"}
+        owner, name = full_name.split("/", 1)
+        url = GITHUB_DEPENDENTS_URL.format(
+            owner=urllib.parse.quote(owner), name=urllib.parse.quote(name))
+        try:
+            html = self._html_fn(url, self._token)
+        except Exception as e:
+            code = getattr(e, "code", None)
+            msg = f"github dependents 抓取失败 HTTP {code}" if code else "github dependents 抓取失败"
+            return {"dependents": None, "source": self.name, "available": False, "error": msg}
+        count = _parse_github_dependents(html)
+        if count is None:
+            return {"dependents": None, "source": self.name, "available": False,
+                    "error": "无法从 GitHub dependents 页解析数量"}
+        return {"dependents": count, "source": self.name, "available": True, "error": None}
+
+
+def get_dependents_adapter(env=None, get_fn=None, html_fn=None):
+    """按环境变量选择适配器;优先级 libraries.io > github_html(GH_TOKEN)> null。"""
     env = os.environ if env is None else env
     if env.get(ENV_LIBRARIES_IO_KEY):
         return LibrariesIoAdapter(get_fn=get_fn, env=env)
+    if env.get(ENV_GH_TOKEN):
+        return GitHubDependentsAdapter(html_fn=html_fn, env=env)
     return NullDependentsAdapter()

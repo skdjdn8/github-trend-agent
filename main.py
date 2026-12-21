@@ -23,6 +23,7 @@ import adapters
 import anchors
 import calibration
 import daily_report
+import doctor
 import explore
 import feedback
 import flywheel
@@ -33,6 +34,7 @@ import offline
 import output
 import pipeline
 import profile as profile_mod
+import review
 import scoring
 import storage
 import tier2
@@ -109,6 +111,9 @@ def build_parser():
     ap.add_argument("--weekly", action="store_true", help="生成周报(top10+主题+动量,消费 DB 已有数据)")
     ap.add_argument("--report-dir", default=None, help="报告输出目录(默认 logs/reports)")
     ap.add_argument("--llm-mock", action="store_true", help="使用确定性 mock LLM(离线测试;不冒充真实 LLM)")
+    ap.add_argument("--doctor", action="store_true", help="就绪检查(环境/凭据/数据源/DB/调度;不打印密钥)")
+    ap.add_argument("--review", action="store_true", help="交互式人工复核当日候选(写 labels,source=manual_review)")
+    ap.add_argument("--review-top", type=int, default=10, help="--review 复核候选数(默认 10)")
     ap.add_argument("--daily-new", type=int, default=None, help="daily 新面孔配额(默认 5)")
     ap.add_argument("--daily-familiar", type=int, default=None, help="daily 熟悉项配额(默认 3)")
     ap.add_argument("--daily-explore", type=int, default=None, help="daily 探索项配额(默认 2)")
@@ -621,6 +626,9 @@ def main(argv=None):
     cfg = _apply_cli_config(cfg, args)
     cfg.db_path = args.db or ""
 
+    if args.doctor:
+        return doctor.run_doctor(cfg)
+
     handled, rc = _handle_db_commands(args, cfg)
     if handled:
         return rc
@@ -628,6 +636,20 @@ def main(argv=None):
     handled, rc = _handle_scheduler_commands(args, cfg)
     if handled:
         return rc
+
+    if args.review:
+        try:
+            date = _parse_cli_date(args.date)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        db_path = storage.resolve_db_path(args.db)
+        conn = _open_db(db_path)
+        try:
+            review.run_review(conn, date, cfg=cfg, top_n=args.review_top)
+        finally:
+            conn.close()
+        return 0
 
     now = datetime.now(timezone.utc)
     if (args.daily or args.weekly) and not args.offline:
