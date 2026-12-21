@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import adapters
 import anchors
+import explore
 import gate as gate_mod
 import github_api
 import metrics
@@ -31,6 +32,7 @@ import scoring
 import storage
 import tier2
 import tiers
+import watchlist
 from buckets import LANG_BUCKETS, age_bucket, lang_bucket
 from config import AgentConfig, load_config
 from github_api import GhError, gh_get, gh_rate_limit
@@ -109,6 +111,20 @@ def build_parser():
     ap.add_argument("--source", default="manual", help="配合 --set-signal:来源")
     ap.add_argument("--updated-at", default=None, help="配合 --set-signal:YYYY-MM-DD(默认今天 UTC)")
     ap.add_argument("--show-market", action="store_true", help="打印 DB 中的市场信号")
+    ap.add_argument("--date", default=None, help="指定日期 YYYY-MM-DD(默认今天 UTC;用于 daily/weekly/关注池/探索池)")
+    # 关注池(最小持久化,为 M3 留接口)
+    ap.add_argument("--watchlist-add", default=None, metavar="FULL_NAME", help="加入关注池")
+    ap.add_argument("--watchlist-remove", default=None, metavar="FULL_NAME", help="移出关注池")
+    ap.add_argument("--watchlist-list", action="store_true", help="列出关注池")
+    ap.add_argument("--watchlist-note", default=None, help="配合 --watchlist-add:备注")
+    ap.add_argument("--watchlist-source", default="manual", help="配合 --watchlist-add:来源(默认 manual)")
+    # 探索池
+    ap.add_argument("--explore-add", default=None, metavar="FULL_NAME", help="显式加入探索池")
+    ap.add_argument("--explore-remove", default=None, metavar="FULL_NAME", help="从探索池停用")
+    ap.add_argument("--explore-seed", nargs="+", default=None, metavar="FULL_NAME", help="按顺序显式 seed 探索池")
+    ap.add_argument("--explore-reorder", nargs="+", default=None, metavar="FULL_NAME", help="按顺序重排探索池")
+    ap.add_argument("--explore-reset", action="store_true", help="配合 --explore-seed:先清空探索池")
+    ap.add_argument("--explore-list", action="store_true", help="列出探索池")
     return ap
 
 
@@ -118,13 +134,69 @@ def _open_db(db_path):
     return conn
 
 
+def _parse_cli_date(value):
+    if not value:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError(f"--date 需要 YYYY-MM-DD,得到 {value!r}")
+    return value
+
+
 def _handle_db_commands(args, cfg):
-    """处理 --init-db / --import-seed / --set-signal / --show-market。返回 (handled, rc)。"""
-    if not any([args.init_db, args.import_seed is not None, args.set_signal, args.show_market]):
+    """处理 DB 管理命令(市场信号/关注池/探索池)。返回 (handled, rc)。"""
+    pool_cmds = any([args.explore_add, args.explore_remove, args.explore_seed,
+                     args.explore_reorder, args.explore_list])
+    watch_cmds = any([args.watchlist_add, args.watchlist_remove, args.watchlist_list])
+    if not any([args.init_db, args.import_seed is not None, args.set_signal, args.show_market,
+                pool_cmds, watch_cmds]):
         return False, 0
     db_path = storage.resolve_db_path(args.db)
     conn = _open_db(db_path)
     try:
+        try:
+            cmd_date = _parse_cli_date(args.date)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return True, 2
+        # ---- 关注池 ----
+        if args.watchlist_add:
+            res = watchlist.add(conn, args.watchlist_add, date=cmd_date,
+                                note=args.watchlist_note, source=args.watchlist_source)
+            print(f"关注池 {res['action']}: {res['full_name']}")
+        if args.watchlist_remove:
+            res = watchlist.remove(conn, args.watchlist_remove, date=cmd_date)
+            print(f"关注池 {res['action']}: {res['full_name']}")
+        if args.watchlist_list:
+            items = watchlist.list_watchlist(conn, active_only=True)
+            if not items:
+                print("(关注池为空)")
+            for it in items:
+                print(f"  {it['full_name']:<36} source={it.get('source') or '-':<10} "
+                      f"stars={it.get('stars')} gate={it.get('gate_result') or '-'} "
+                      f"trend={it.get('trend_score')}")
+        # ---- 探索池 ----
+        if args.explore_seed is not None:
+            added = explore.seed_pool(conn, args.explore_seed, source="seed", reset=args.explore_reset)
+            print(f"探索池 seed: 处理 {len(args.explore_seed)} 项, 新增 {added} 项")
+        if args.explore_add:
+            res = explore.add_repo(conn, args.explore_add, source="manual")
+            print(f"探索池 {'已加入' if res['added'] else '已存在(幂等)'}: {res['full_name']}")
+        if args.explore_reorder is not None:
+            n = explore.reorder_pool(conn, args.explore_reorder)
+            print(f"探索池重排: 更新 {n} 项")
+        if args.explore_remove:
+            ok = explore.remove_repo(conn, args.explore_remove)
+            print(f"探索池{'已停用' if ok else '未找到'}: {args.explore_remove}")
+        if args.explore_list:
+            items = explore.list_pool(conn, active_only=True)
+            if not items:
+                print("(探索池为空)")
+            for it in items:
+                print(f"  {it['full_name']:<36} rank={it['seed_rank']} source={it.get('source') or '-':<10} "
+                      f"draw_count={it['draw_count']} last={it.get('last_drawn_date') or '-'} "
+                      f"cycle={it['drawn_at_cycle']}")
         if args.import_seed is not None:
             data = load_seed(args.import_seed)
             n = storage.import_market_signals(conn, data)
