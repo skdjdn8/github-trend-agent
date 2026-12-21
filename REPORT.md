@@ -202,3 +202,96 @@
 3. **fail=0 样本不足**:当前 20 个候选未覆盖 `declining` 栈,无法验证 fail 路由的真实占比;扩大样本(更高 `--top-n` 或按语言查询)后才能校准。
 4. **Tier1 覆盖偏差**:75 个候选中只取了按 stars 排序的前 20,且 T0 仅 3 条查询(base/Rust/TS),真实全量分布仍受查询覆盖与 `per_page=30` 限制。
 5. **既有 fidelity 缺口未变**:星/龄代理非真增速、adoption(dependents/downloads)未接入、90-180d/≥180d 桶在 `created:>=90d` 窗口下不可达、Tier1 非 GraphQL 批量。
+
+---
+
+# GitHub 趋势 Agent — 迭代报告 #4(M2a:数据层 + 采集 + 完整 trend_score + adoption gate)
+
+- 日期:2026-12-21
+- 本轮目标:把 MVP 单文件推进到 v5 核心数据链路(存储/采集/评分/gate/锚定源/离线端到端)
+- 环境:无 `GH_TOKEN`、无外部数据源密钥;未联网做真实运行,全部以 fixture/mock 验证
+- 提交:按阶段独立 commit(存储 → 模块化/CLI → Tier0 → Tier1 → Tier2 → 评分 → gate → 锚定源 → 离线端到端/文档)
+
+---
+
+## 一、好的点
+
+1. **数据链路完整落地且可离线复现。** SQLite(v5 全部核心表 + scores/runs)、Tier0 查询计划与桶配额、Tier1 GraphQL/REST、Tier2 深挖、v5 完整 `trend_score`、adoption gate、市场信号 DB 全部打通;`--offline` 用 fixture 一条命令跑通 T0→Tier1→Tier2→score→gate→输出/落库。
+2. **缺失数据不伪造。** Tier2 缺失字段存 NULL/`None` 并列入 `missing`;未配置 libraries.io 时 dependents 明确标记 `unavailable`;锚定源默认不启用任何外部源;输出与 DB 都能看出哪些是代理/缺失。
+3. **正交性保持。** forks/stars 只进 `trend_score`,gate 只认 demand + 生产采用(dependents/downloads);测试覆盖 rising/neutral、declining±adoption、未知栈、过期信号、阈值边界、forks 任意值不影响路由。
+4. **口径显式化。** v5 未定义的边界(community 缺失回退、响应时长归一化、n=1 分位数、adoption 缺失 0.3、pulse 缺失不惩罚、年龄窗口可达性)全部给出保守定义并写入测试与 README。
+5. **兼容性。** 原有 14 条测试原样保留并继续通过;`main.py` 旧函数名/补丁点(`gh_get`/`tier0_search`/`tier1_meta`/`gh_rate_limit`/`time.sleep`)保持可用;mock 默认内存 DB,不触碰生产库。
+
+---
+
+## 二、问题与取舍
+
+### 2.1 已实现但需明确的决定
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 默认库 | `data/trend_agent.db`;`--db`/`TREND_AGENT_DB` 覆盖;`--mock` 未显式指定时用 `:memory:` | 避免测试/演示污染生产库;`data/` 已 gitignore |
+| 默认窗口 | 保持 `created:>=90d`(不静默改);`--window-days` 可调 | 90–180d/≥180d 桶只有显式扩大窗口才可能有样本;默认下为空桶,不伪造 |
+| Tier0 查询 | 9 条覆盖 7 语言桶;未认证预算 10/min、有 token 30;预检 `search.remaining` 不足时截断 | 满足每语言桶 ≥2 配额的数据来源;不突破匿名额度 |
+| 桶配额 | 先每语言桶取 2(样本不足取现有并打印缺口),剩余按 stars 全局补齐 | 保证新语言桶不被高星桶淹没 |
+| Tier1 | 有 token 走 GraphQL 批量(默认 20/批),无 token 走 REST 并保留 core 限流中止 | 无 token 时仍可匿名运行 |
+| Tier2 预算 | 每 repo 5 次 REST 调用;无 token 时以 `core.remaining-1` 为预算,超出跳过并记录 | 匿名 core 60/hr 硬约束下不越界 |
+| adoption 门槛 | 默认 `adoption_min_dependents=10`、`adoption_min_downloads=1000`;可经环境变量/`--config` JSON 覆盖 | **保守占位,待真实数据校准**;不用 forks 代替 |
+| 未知栈 + adoption | 仍为 `unknown`(栈缺失/过期优先) | 按 v5 规则顺序字面实现 |
+| 响应时长 | issue `closed_at - created_at` 中位数(小时),归一化 `min(hours/168,1)` | 不增加额外评论请求;口径写入 README,后续可换首响时长 |
+| 分位数 | 只在 7×4 桶内;真实历史组与代理组分开;`n=1→0.5`;`n=0` 无分位数 | 避免单样本被抬成 1.0;不同量纲不混算 |
+| community 缺失 | 子项缺失贡献 0.0(保守);全缺 → 0.0 | 明确、可测、不虚高 |
+| adoption 缺失 | dependents 增速 → downloads 增速 → 固定 0.3(不参与分位数) | 按 v5 回退顺序 |
+| 历史快照读取 | 取 `<= date-days` 的最近一条;adoption 增速优先 t-30,再退最近 prior | 容忍快照日期小缺口 |
+
+### 2.2 仍未验证 / 阻塞 / 风险
+
+1. **真实网络路径本轮未跑**(任务约束 + 无 token):新 9 查询计划、GraphQL 批量路径、Tier2 真实 REST 解析均只有 fixture/mock 证据;`gh_post` 的 403/429/5xx 行为复用 `gh_request_json`,但未对真实 GraphQL 端点验证。
+2. **adoption 门槛未校准**:10 dependents / 1000 downloads 是占位值;真实 dependents 需 libraries.io(未配置 key,仅单测了注入 fixture 的解析与降级);downloads 仅汇总 `releases?per_page=100` 第一页 assets,可能低估。
+3. **锚定源上限未解**:市场信号仍只有 7 条手写 seed;真实 JD/采用数据源未接入,`anchors.py` 仅留接口且默认不启用外部源;unknown 分布仍由 seed 缺键驱动。
+4. **Tier2 分页与精度**:contributors/commits/issues/releases 均只取第一页(最多 100),大 repo 会低估;响应时长用关闭时长近似,不等于首次响应。
+5. **Tier1/Tier2 样本覆盖**:默认 90d 窗口下 90-180d/≥180d 桶仍不可达;单桶样本量常 <2,分位数信息量有限。
+6. **本轮未实现**(按要求留后续):LLM 评判、weekly、画像/飞轮、正式调度;`profiles/picks/labels` 表已预留,离线链路会写 picks/scores/runs。
+
+---
+
+## 三、验收证据
+
+### 3.1 测试
+
+```text
+python -m unittest -v
+Ran 92 tests ... OK
+```
+
+- 原有 `test_main.py` 14 条未改动、全部通过。
+- 新增:存储(11)、CLI/配置(6)、Tier0/28 桶/配额(8)、Tier1 GraphQL/快照指标(11)、Tier2/适配器(12)、完整评分(11)、adoption gate(8)、锚定源(4)、离线端到端(3)等,全部纯 mock、不联网、只用临时 DB。
+
+### 3.2 离线端到端输出摘要(`python main.py --offline --db <tmp>`)
+
+```text
+市场信号: 已从 seed 导入 7 条
+T0 fixture: 原始 18 条(含 fork/awesome 与重复样本)
+T0 fixture 过滤后候选: 15 个; 语言桶计数={'JS/TS': 2, 'Rust': 2, 'Go': 2, 'Python/ML': 2, 'JVM': 2, 'C/C++/系统': 2, '其他': 3}
+T0 桶配额选择: 15 个; 每语言桶≥2 满足
+Tier1 fixture: 成功 15 个(缺失 0 个)
+Tier2 fixture: 15 个 repo; dependents 来源=['fixture', 'unavailable']; 缺失字段计数={...}
+快照: 今日 15 条 + 历史快照; 有30d历史=8 冷启动代理=7
+trend_score: 15 条(v5 完整公式; 代理标记=7 条)
+...
+统计: unknown=2 pass=12 fail=1
+结论: unknown 冒头 ✓
+注: 7 条使用冷启动代理(星/龄,无 30d 快照),非真实 Δstars 增速
+落库(...): repos=15 snapshots=39 scores=15 picks=6 market_signals=7 runs=1
+```
+
+- gate 分支实证:`legacy/php-cms`(PHP declining + dependents=25)→ `pass` 且输出 `·adopted`;`legacy/php-blog`(PHP declining 无采用)→ `fail`;`new/zig-crypto`/`jvm/kotlin-svc`(seed 缺键)→ `unknown`。
+- 评分实证:`new/rust-tool` pulse=0.8 → `pulse_penalty=0.5` 且 `is_proxy=0`;`rust/fast-parser` pulse=0.5 边界不惩罚;`web/ts-ui` Tier2 全缺 → `community=0.0`、`adoption_growth=0.3`、`is_proxy=1`。
+- 幂等实证:同库重跑 repos/snapshots/scores/picks 数量不变,runs 追加。
+
+### 3.3 仍待下一轮
+
+1. 配置只读 `GH_TOKEN` 后跑一次真实诊断,验证 9 查询预算、GraphQL 批量与 Tier2 真实响应/限流行为。
+2. 用真实分布校准 adoption 门槛、响应时长归一化与分位数小样本口径。
+3. 接入可用的 dependents 数据源(环境变量配置)与更真实的 JD/采用锚定源,再观察 unknown 分布变化。
+4. 在数据链路稳定后实现 LLM 评判、weekly、飞轮与调度。

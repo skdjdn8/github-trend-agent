@@ -114,6 +114,7 @@ def trend_score(repos, now, history_by_name=None):
             "v30": v30, "v7": v7, "a": a, "pulse": pulse,
             "is_proxy": is_proxy,
             "proxy_source": "stars/age" if is_proxy else None,
+            "tier2": tier2 or None,
         }
         # adoption 原始值:优先 dependents_growth_rate,回落 download_growth_rate
         dep_now = _tier2_value(r, tier2, "dependents")

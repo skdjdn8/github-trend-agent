@@ -24,6 +24,7 @@ import anchors
 import gate as gate_mod
 import github_api
 import metrics
+import offline
 import output
 import pipeline
 import scoring
@@ -192,8 +193,7 @@ def _run_mock(cfg, now, args):
 
 
 def _run_offline(cfg, now, args):
-    # 占位:完整 fixture 链路在 Phase 9 落地
-    return _run_mock(cfg, now, args)
+    return offline.run_offline(cfg, now, seed_data=load_seed())
 
 
 def _run_real(cfg, now):
