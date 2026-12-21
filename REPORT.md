@@ -295,3 +295,85 @@ trend_score: 15 条(v5 完整公式; 代理标记=7 条)
 2. 用真实分布校准 adoption 门槛、响应时长归一化与分位数小样本口径。
 3. 接入可用的 dependents 数据源(环境变量配置)与更真实的 JD/采用锚定源,再观察 unknown 分布变化。
 4. 在数据链路稳定后实现 LLM 评判、weekly、飞轮与调度。
+
+---
+
+# GitHub 趋势 Agent — 迭代报告 #5(M2b:两级 LLM 评判 + daily/weekly/探索池/最小关注池)
+
+## 一、好的点
+
+1. **两级 LLM 评判按 v5 落地且边界清晰。** `llm.py` 只对 `gate=pass` 执行 cheap verdict → strong rubric;`unknown` 是新面孔主角不做就业价值重判;`fail` 进探索池。cheap 决策规则明确:显式 `no` 跳过 strong(`skipped_cheap_no`),`strong_yes/weak_yes` 进入 strong,cheap 调用/校验失败保守直通 strong 并记录错误,不静默丢失也不编造。
+2. **强模型 rubric 与校验严格。** 使用附录 A 完整 prompt,填 `full_name`/gate/市场信号/归一化元数据(分位数+pulse 标签,无原始 stars/forks)/README 节选;强制 `temperature=0`;严格 JSON 校验 5 维 0–5、verdict 枚举、quality_score 加权公式(容差 0.05)、evidence(claim/quote/SELF|DATA)、reason、unverified_flags;失败重试并把错误写入 `llm_judgments`/报告,不伪造分数。
+3. **Provider 可插拔且诚实降级。** OpenAI-compatible Chat Completions 只从环境变量/配置读取 key/base/model,错误信息不泄露 key;无 key 时 `llm_status=unavailable`,不调用模型、不伪造 verdict/分数,熟悉项回退 `trend_score` 排序。mock provider 确定性输出并在 `tech_stack/reason/unverified_flags/llm_status` 明确标注 mock。
+4. **缓存 key 完整、可失效。** `llm_cache` 表 key 含 README SHA + 最新 commit SHA + release 数 + prompt 版本(另含 full_name/stage/model);相同 key 复用强模型结果(`cached` 不再调用 provider),任一要素变化即失效重判;损坏缓存忽略重判。Tier2 增补 `readme_sha`/`latest_commit_sha`(缺失保持 None)。
+5. **daily v5 四栏与幂等。** 新面孔(unknown 主角)/熟悉项(pass 配角,按 LLM quality/verdict 排序)/探索(fail 探索池)/关注池变化;配额可配置(默认 5/3/2,CLI/JSON/env 覆盖),候选不足取现有并标注 shortfall;picks 落 DB(channel=unknown|pass|explore/date/reason/verdict)并写 Markdown/JSON;同日重跑复用 `daily_reports`,不重复选择/写 picks/抽探索池;forks/stars 不参与 gate。
+6. **探索池与最小关注池持久化。** 探索池只收纳 fail 或显式 seed 候选,每日轮转不重复直到耗尽后进入下一周期,重复注入幂等,支持 seed/重排与确定性随机,抽取排除当日 pass 项目;关注池提供 add/remove/list 与 CLI,daily 区分 added/removed/changed(与上一日快照比较)。
+7. **weekly 周报落实「完整 top10 移入周报」。** 基于 DB snapshots/scores/picks 做周汇总;top10 完整输出;主题用确定性规则(语言桶/语言/topics 频次),LLM 主题摘要可选且缺失/异常回退;动量有上周快照时用真实 stars 差值(`snapshot`),缺失时标注 `proxy` 并给出代理 `trend_score`,不伪装真实差值。
+8. **离线端到端闭环。** `--offline` 用 fixture + mock LLM 跑通到 daily/weekly,DB(`llm_cache/llm_judgments/explore_pool/watchlist/daily_reports/weekly_reports`)、报告文件、幂等重跑均验证;原 92 条测试保留并全部通过。
+
+## 二、问题与取舍
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| cheap 失败是否阻断 strong | 不阻断,保守直通并记录 `cheap_status` | 避免便宜模型故障导致 pass 候选全部丢失;同时可审计 |
+| quality_score 容差 | 0.05 | 严格校验加权公式,允许浮点/极小舍入误差;偏差大即校验失败重试 |
+| 缓存复用粒度 | 命中强模型 key 直接返回,不再跑 cheap | 满足「相同 key 复用上次强模型结果」;key 含 README/commit/release/prompt/model |
+| daily 幂等 | 同日已存在报告直接复用 | 防止同日重复选择/写入/抽取探索池;离线重跑 picks 数不变 |
+| 探索抽取顺序 | 默认按 seed_rank/full_name;传 seed 时确定性随机 | 支持显式重排,同时满足确定性随机测试 |
+| weekly 幂等 | 同周复用 `weekly_reports` | 与 daily 一致,离线重跑不重复计算/落盘 |
+| offline 关注池 fixture | 写入 `legacy/php-cms`,source=`offline_fixture`,note 注明非真实用户反馈 | 证明关注池链路落盘,同时不冒充真实用户反馈 |
+| LLM 配置 | key 仅环境变量;base/model 可 env/config;不写文件/日志 | 安全约束;无 key 明确 unavailable |
+
+### 仍未验证 / 阻塞 / 风险(如实标明)
+
+1. **真实外部 LLM 调用未验证**:本轮无 `LLM_API_KEY`,未调用任何真实 LLM;OpenAI-compatible provider 仅通过 mock `urlopen` 验证请求构造(temperature=0/model/URL/鉴权头)与超时/HTTP 错误/非 JSON/越界分数降级;真实模型输出稳定性、成本与限流行为仍未知。
+2. **mock LLM 不代表真实判断**:离线 daily/weekly 的 familiar 排序、verdict、quality_score 均来自确定性 mock,报告/JSON 已标 `llm_status=mock`、`provider=mock`、reason 含 mock 标记,不可用于真实决策。
+3. **用户反馈/飞轮边界**:最小关注池仅提供持久化与 add/remove/list/daily 变化展示;未实现用户 👍👎 标签采集、完整画像、自动晋升/淘汰、离线校准权重与正式 scheduler(均留给 M3);offline fixture 的关注池来源如实标记 `offline_fixture`,不是真实用户反馈。
+4. **周报主题/动量**:主题为确定性频次规则,未接真实语义聚类;动量真实差值依赖上周快照,offline fixture 仅有 30/7/3 天前快照,缺少上周快照的项目标注 proxy;weekly 未写 picks(保持 daily picks 口径)。
+5. **既有数据层风险仍在**:无 token 真实网络路径未跑、adoption 门槛未校准、锚定源仅 7 条手写 seed、Tier2 分页/响应时长近似等(见 REPORT #4)。
+6. **daily 仅消费 DB 已有 scores/gate**:`--daily` 前需先有当日 scores/gate 落库(如 `--offline` 或真实运行);无数据时生成空报告并正常落盘。
+
+## 三、验收证据
+
+### 3.1 测试
+
+```text
+python -m unittest
+Ran 150 tests ... OK
+```
+
+- 原有 92 条测试保留并全部通过。
+- 新增:M2b LLM(25:prompt/校验/两级流/缓存/降级/mock/无 key)、探索池与关注池(15:确定性随机/耗尽/重复注入/重排/add-remove-list/事件/CLI)、daily(11:四栏/幂等/LLM 不可用/配额/探索轮转/关注池变化/空数据/CLI)、weekly(8:top10/主题/动量两种路径/空数据/LLM 回退/CLI)、M2b 离线端到端(2)。全部纯 mock、不联网、只用临时 DB。
+
+### 3.2 离线端到端输出摘要(`python main.py --offline --db logs/m2b_demo.db --report-dir logs/reports_m2b`)
+
+```text
+统计: unknown=2 pass=12 fail=1
+结论: unknown 冒头 ✓
+关注池 fixture: added legacy/php-cms(source=offline_fixture)
+
+== Daily 2026-12-21 · v5 四栏 == (LLM 状态: mock)
+-- 新面孔(unknown · 主角) -- jvm/kotlin-svc, new/zig-crypto
+-- 熟悉项(pass · 配角) -- sys/cpp-db(q=84 strong_yes), new/ts-bundler(q=80 strong_yes), go/cli-tool(q=74 strong_yes)
+-- 探索(fail/探索池) -- legacy/php-blog(cycle=0 draw_count=1)
+-- 关注池变化 -- added: legacy/php-cms (offline fixture watchlist(非真实用户反馈))
+[候选不足] 新面孔: 配额 5 / 实际 2 / 候选 2;[候选不足] 探索: 配额 2 / 实际 1 / 候选 1
+
+== Weekly 2026-W52 (2026-12-21 ~ 2026-12-27) ==
+Top10 完整 10 条(如 #1 legacy/php-cms momentum=+50 [snapshot];#9/#10 标注 [proxy])
+主题(source=deterministic): 语言桶 其他(3), C/C++/系统(2), Go(2);Topics cli(2)...
+动量(source=snapshot): 平均 stars 差值=136.25 上升=8 下降=0 持平=0
+落库(logs/m2b_demo.db): repos=15 snapshots=39 scores=15 picks=6 market_signals=7 runs=1
+M2b 落库: llm_cache=24 llm_judgments=24 explore_pool=1 watchlist=1 daily_reports=1 weekly_reports=1 llm_status=mock(非真实 LLM)
+```
+
+- 报告文件:`logs/reports_m2b/daily-2026-12-21.{md,json}`、`logs/reports_m2b/weekly-2026-W52.{md,json}`。
+- 幂等实证:同日重跑输出「幂等: 同日报告已存在 / 同周周报已存在」,picks 仍 6、daily_reports/weekly_reports 仍 1、explore_pool draw_count 仍 1、runs 追加为 2。
+- 缓存实证:`llm_cache=24`(12 pass × cheap+strong)、`llm_judgments=24`;mock 结果 reason 明确含 mock 标记。
+- 无 key 实证:`--daily` 不带 `--llm-mock` 且无 `LLM_API_KEY` 时输出 `LLM 状态: unavailable` 与「未伪造」,`llm_cache=0`、无 strong judgment。
+
+### 3.3 仍待下一轮(M3)
+
+1. 配置真实 `LLM_API_KEY` 后跑一次真实 LLM 两级评判,记录真实 verdict/quality 分布、成本与失败率,再校准 prompt/缓存策略。
+2. 实现用户画像/👍👎 标签采集、飞轮晋升/淘汰、离线校准与正式调度;将最小关注池接入真实反馈来源。
+3. 在真实数据可用后补齐 weekly 动量/主题的真实样本验证,以及 daily 配额与探索预算校准。
