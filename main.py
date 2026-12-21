@@ -24,6 +24,7 @@ import anchors
 import daily_report
 import explore
 import feedback
+import flywheel
 import gate as gate_mod
 import github_api
 import metrics
@@ -147,6 +148,9 @@ def build_parser():
     ap.add_argument("--profile-rebuild", action="store_true", help="从 labels/watchlist 重建画像")
     ap.add_argument("--profile-set", nargs="+", default=None, metavar="KEY=VALUE", help="手工设置画像字段")
     ap.add_argument("--profile-import", default=None, metavar="PATH", help="导入画像 JSON")
+    # M3:飞轮
+    ap.add_argument("--flywheel", action="store_true", help="运行飞轮(晋升/降级/淘汰 + 探索预算调整)")
+    ap.add_argument("--flywheel-dry-run", action="store_true", help="飞轮 dry-run 摘要(不写库)")
     return ap
 
 
@@ -174,8 +178,9 @@ def _handle_db_commands(args, cfg):
     feedback_cmds = any([args.feedback, args.import_feedback is not None, args.labels_list])
     profile_cmds = any([args.profile_show, args.profile_rebuild, args.profile_set,
                         args.profile_import])
+    flywheel_cmds = any([args.flywheel, args.flywheel_dry_run])
     if not any([args.init_db, args.import_seed is not None, args.set_signal, args.show_market,
-                pool_cmds, watch_cmds, feedback_cmds, profile_cmds]):
+                pool_cmds, watch_cmds, feedback_cmds, profile_cmds, flywheel_cmds]):
         return False, 0
     db_path = storage.resolve_db_path(args.db)
     conn = _open_db(db_path)
@@ -321,6 +326,13 @@ def _handle_db_commands(args, cfg):
                 dq = prof.get("data_quality") or {}
                 print(f"  data_quality: {dq.get('note')}")
                 print(f"  scope: {(prof.get('rules') or {}).get('personalization_scope')}")
+        # ---- 飞轮(M3) ----
+        if args.flywheel_dry_run:
+            res = flywheel.run(conn, date=args.date or cmd_date, cfg=cfg, dry_run=True)
+            print(flywheel.format_summary(res))
+        if args.flywheel:
+            res = flywheel.run(conn, date=args.date or cmd_date, cfg=cfg, dry_run=False)
+            print(flywheel.format_summary(res))
         if args.init_db and not (args.import_seed is not None or args.set_signal or args.show_market):
             print(f"DB 已初始化/迁移: {db_path} (schema v{storage.schema_version(conn)})")
         return True, rc
