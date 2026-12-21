@@ -61,12 +61,17 @@ def effective_demand(lang, market, now=None):
     return gate_mod.effective_demand(lang, market, now)
 
 
-def gate(row, market, now=None):
-    return gate_mod.gate(row, market, now)
+def gate(row, market, now=None, config=None):
+    return gate_mod.gate(row, market, now, config)
 
 
-def daily(rows, market, now=None):
-    return output.daily(rows, market, now=now, gate_fn=gate, demand_fn=effective_demand)
+def gate_detail(row, market, now=None, config=None):
+    return gate_mod.gate_detail(row, market, now, config)
+
+
+def daily(rows, market, now=None, config=None):
+    return output.daily(rows, market, now=now, gate_fn=gate, demand_fn=effective_demand,
+                        gate_detail_fn=gate_mod.gate_detail, config=config)
 
 
 def load_seed(path=None):
@@ -161,7 +166,7 @@ def _apply_cli_config(cfg, args):
 
 def _run_mock(cfg, market, now):
     rows = trend_score(mock_rows(), now)
-    daily(rows, market, now)
+    daily(rows, market, now, config=cfg)
     return 0
 
 
@@ -262,7 +267,7 @@ def _run_real(cfg, market, now):
         finally:
             conn.close()
     rows = trend_score(rows, now)
-    daily(rows, market, now)
+    daily(rows, market, now, config=cfg)
     return 0
 
 
