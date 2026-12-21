@@ -157,7 +157,8 @@ def inject_fail_rows(conn, rows, source="gate_fail"):
 
 
 def list_pool(conn, active_only=True):
-    sql = ("SELECT p.*, r.full_name FROM explore_pool p JOIN repos r ON r.id = p.repo_id")
+    sql = ("SELECT p.*, r.full_name, r.lang, r.lang_bucket "
+           "FROM explore_pool p JOIN repos r ON r.id = p.repo_id")
     if active_only:
         sql += " WHERE p.active = 1"
     sql += " ORDER BY CASE WHEN p.seed_rank IS NULL THEN 1 ELSE 0 END, p.seed_rank, r.full_name"
@@ -169,12 +170,14 @@ def list_pool(conn, active_only=True):
     return out
 
 
-def draw(conn, date=None, n=2, seed=None, exclude=None):
+def draw(conn, date=None, n=2, seed=None, exclude=None, pref_fn=None):
     """抽取探索项:周期内轮转不重复,耗尽后进入下一周期。
 
     - seed=None:按 seed_rank/full_name 确定性顺序抽取(支持显式重排)。
     - seed 给定:同 date/cycle/seed 下确定性随机(测试可复现)。
     - exclude:本次不参与抽取的项目名集合(如当日 gate=pass 的熟悉项,避免混入)。
+    - pref_fn:可选画像偏好函数(item)->float;提供时在 eligible 内按偏好降序优先抽取
+      (仅影响排序/选择顺序,不改变轮转/耗尽语义;画像为空时不传,行为与 M2b 一致)。
     返回 list[{full_name, repo_id, seed_rank, draw_count, cycle, last_drawn_date}]。
     """
     date = _date_str(date)
@@ -191,11 +194,19 @@ def draw(conn, date=None, n=2, seed=None, exclude=None):
         cycle += 1
         _set_cycle(conn, cycle)
         eligible = list(active)
-    ordered = sorted(eligible, key=lambda it: (
-        1 if it["seed_rank"] is None else 0,
-        it["seed_rank"] if it["seed_rank"] is not None else 0,
-        it["full_name"],
-    ))
+    if pref_fn is not None:
+        ordered = sorted(eligible, key=lambda it: (
+            -float(pref_fn(it) or 0.0),
+            1 if it["seed_rank"] is None else 0,
+            it["seed_rank"] if it["seed_rank"] is not None else 0,
+            it["full_name"],
+        ))
+    else:
+        ordered = sorted(eligible, key=lambda it: (
+            1 if it["seed_rank"] is None else 0,
+            it["seed_rank"] if it["seed_rank"] is not None else 0,
+            it["full_name"],
+        ))
     if seed is not None:
         rng = random.Random(f"{seed}:{date}:{cycle}")
         ordered = list(ordered)
@@ -211,6 +222,8 @@ def draw(conn, date=None, n=2, seed=None, exclude=None):
         out.append({
             "repo_id": it["repo_id"],
             "full_name": it["full_name"],
+            "lang": it.get("lang"),
+            "lang_bucket": it.get("lang_bucket"),
             "seed_rank": it["seed_rank"],
             "draw_count": int(it["draw_count"]) + 1,
             "cycle": cycle,

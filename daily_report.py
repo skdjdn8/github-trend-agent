@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import config
 import explore
 import llm
+import profile as profile_mod
 import storage
 import watchlist
 
@@ -69,18 +70,25 @@ def _trend_key(row):
     return (ts is not None, float(ts) if ts is not None else -1.0, row.get("full_name") or "")
 
 
-def _pass_sort_key(row):
+def _pass_sort_key(row, prof=None):
     res = row.get("llm") or {}
     strong = res.get("strong") or {}
     q = strong.get("quality_score")
     verdict = strong.get("verdict")
     rank = {"strong_yes": 3, "weak_yes": 2, "no": 1}.get(verdict, 0)
     ts = row.get("trend_score")
+    boost = profile_mod.boost_for_row(row, prof) if prof else 0.0
+    if q is not None:
+        q_eff = float(q) + boost
+        ts_eff = float(ts) if ts is not None else -1.0
+    else:
+        q_eff = -1.0
+        ts_eff = (float(ts) if ts is not None else -1.0) + boost
     return (
         1 if q is not None else 0,
-        float(q) if q is not None else -1.0,
+        q_eff,
         rank,
-        float(ts) if ts is not None else -1.0,
+        ts_eff,
         row.get("full_name") or "",
     )
 
@@ -124,13 +132,14 @@ def _explore_entry(conn, item, rows_by_name, date):
     return entry
 
 
-def _familiar_entry(row):
+def _familiar_entry(row, prof=None):
     entry = _base_entry(row)
     res = row.get("llm") or {}
     strong = res.get("strong") or {}
     entry["llm_status"] = res.get("status")
     entry["llm_verdict"] = strong.get("verdict")
     entry["quality_score"] = strong.get("quality_score")
+    entry["profile_boost"] = profile_mod.boost_for_row(row, prof) if prof else 0.0
     entry["reason"] = strong.get("reason") or res.get("reason") or "LLM 未给出深判结果"
     entry["evidence"] = strong.get("evidence") or []
     entry["unverified_flags"] = strong.get("unverified_flags") or []
@@ -198,19 +207,25 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         r["llm"] = llm_results.get(r["full_name"])
 
     # 2) 三栏选择(quota 可配置;不足取现有并标注)
+    #    画像为空时行为与 M2b 完全一致;画像存在时仅影响 familiar/explore 排序与探索预算上限,
+    #    gate 路由(gate_result)绝不改变。
+    prof = profile_mod.get_profile(conn)
     q_new = max(int(cfg.daily_new_faces), 0)
     q_fam = max(int(cfg.daily_familiar), 0)
-    q_exp = max(int(cfg.daily_explore), 0)
+    q_exp = profile_mod.explore_quota(cfg.daily_explore, prof)
 
     unknown_sorted = sorted(unknown_rows, key=_trend_key, reverse=True)
-    pass_sorted = sorted(pass_rows, key=_pass_sort_key, reverse=True)
+    pass_sorted = sorted(pass_rows, key=lambda r: _pass_sort_key(r, prof), reverse=True)
     new_selected = unknown_sorted[:q_new]
     fam_selected = pass_sorted[:q_fam]
 
     # 3) 探索池:fail 注入 + 轮转抽取;不混入 pass 熟悉项
     explore.inject_fail_rows(conn, fail_rows, source="gate_fail")
     pass_names = {r["full_name"] for r in pass_rows}
-    drawn = explore.draw(conn, date=date, n=q_exp, exclude=pass_names)
+    pref_fn = None
+    if prof:
+        pref_fn = lambda it: profile_mod.boost_for_row(it, prof)  # noqa: E731
+    drawn = explore.draw(conn, date=date, n=q_exp, exclude=pass_names, pref_fn=pref_fn)
     explore_selected = []
     for item in drawn:
         row = rows_by_name.get(item["full_name"]) or {
@@ -218,7 +233,9 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
             "gate_result": "fail",
             "trend_score": None,
         }
-        explore_selected.append(_explore_entry(conn, item, rows_by_name, date))
+        entry = _explore_entry(conn, item, rows_by_name, date)
+        entry["profile_boost"] = profile_mod.boost_for_row(item, prof) if prof else 0.0
+        explore_selected.append(entry)
 
     # 4) 关注池变化(added/removed/changed)
     state_by_name = {
@@ -244,7 +261,7 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     for r in fam_selected:
         llm_res = r.get("llm") or {}
         strong = llm_res.get("strong") or {}
-        entry = _familiar_entry(r)
+        entry = _familiar_entry(r, prof)
         fam_entries.append(entry)
         verdict = strong.get("verdict") or "pass"
         reason = _pick_reason("pass", r, llm_res)
@@ -287,11 +304,30 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         "errors": errors,
     }
 
+    profile_info = {
+        "present": bool(prof),
+        "preferred_langs": (prof or {}).get("preferred_langs") or [],
+        "preferred_lang_buckets": (prof or {}).get("preferred_lang_buckets") or [],
+        "explore_budget": (prof or {}).get("explore_budget"),
+        "label_count": (prof or {}).get("label_count", 0),
+        "source": (prof or {}).get("source"),
+    }
+    personalization = {
+        "applied": bool(prof),
+        "scope": "仅影响 familiar/explore 排序(少量 boost)与探索配额上限;gate 路由不受画像影响",
+        "gate_unchanged": True,
+        "boost_familiar": [{"full_name": x["full_name"], "profile_boost": x.get("profile_boost")}
+                           for x in fam_entries],
+        "boost_explore": [{"full_name": x["full_name"], "profile_boost": x.get("profile_boost")}
+                          for x in explore_selected],
+    }
     report = {
         "date": date,
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "llm_status": llm_state,
         "quotas": {"new_faces": q_new, "familiar": q_fam, "explore": q_exp},
+        "profile": profile_info,
+        "personalization": personalization,
         "columns": {
             "new_faces": new_entries,
             "familiar": fam_entries,
@@ -323,6 +359,13 @@ def render_daily_markdown(report):
     quotas = report.get("quotas") or {}
     lines.append(f"- 配额: 新面孔={quotas.get('new_faces')} 熟悉项={quotas.get('familiar')} "
                  f"探索={quotas.get('explore')}")
+    prof_info = report.get("profile") or {}
+    if prof_info.get("present"):
+        lines.append(f"- 画像个性化: 已启用 preferred_langs={prof_info.get('preferred_langs')} "
+                     f"explore_budget={prof_info.get('explore_budget')} "
+                     f"(仅影响 familiar/explore 排序与探索配额,不改变 gate)")
+    else:
+        lines.append("- 画像个性化: 未启用(画像为空,行为与 M2b 一致)")
     stats = report.get("stats") or {}
     lines.append(f"- 统计: unknown={stats.get('unknown')} pass={stats.get('pass')} "
                  f"fail={stats.get('fail')}")

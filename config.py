@@ -2,6 +2,7 @@
 import json
 import os
 from dataclasses import dataclass, fields
+from datetime import datetime
 
 # 保守默认值,均待真实数据校准(见 REPORT.md)
 DEFAULT_ADOPTION_MIN_DEPENDENTS = 10
@@ -20,6 +21,22 @@ DEFAULT_LLM_STRONG_MODEL = "gpt-4o"
 DEFAULT_LLM_MAX_RETRIES = 1
 DEFAULT_LLM_TIMEOUT = 30
 DEFAULT_REPORT_DIR = os.path.join("logs", "reports")
+
+# ---- M3: 画像/飞轮/校准/调度 默认值(均可在 --config JSON 或环境变量覆盖) ----
+DEFAULT_EXPLORE_BUDGET_DEFAULT = 2       # 探索预算基线(与 daily_explore 默认一致)
+DEFAULT_FLYWHEEL_WINDOW_DAYS = 30        # 正向/负向反馈统计窗口(天)
+DEFAULT_FLYWHEEL_PROMOTE_MIN_POSITIVE = 2  # 窗口内 up/star 达到该数 → 晋升关注池
+DEFAULT_FLYWHEEL_NEGATIVE_ELIMINATE = 2    # 窗口内 down 达到该数 → 淘汰关注池项目
+DEFAULT_FLYWHEEL_IDLE_DAYS = 14          # 关注池项目超过该天数无互动 → 降级(移出激活)
+DEFAULT_FLYWHEEL_EXPLORE_BUDGET_MIN = 1  # 淘汰时探索预算下限
+DEFAULT_FLYWHEEL_EXPLORE_BUDGET_MAX = 3  # 探索预算上限
+DEFAULT_CALIBRATION_MIN_SAMPLES = 8      # 离线校准最少样本数(不足 → pending)
+DEFAULT_CALIBRATION_FEWSHOT_MAX = 3      # few-shot 示例上限
+DEFAULT_SCHEDULER_DAILY_TIME = "09:00"   # 每日任务时间(HH:MM,本地时间)
+DEFAULT_SCHEDULER_WEEKLY_DAY = "sun"     # 每周任务星期(mon..sun)
+DEFAULT_SCHEDULER_WEEKLY_TIME = "10:00"  # 每周任务时间(HH:MM,本地时间)
+DEFAULT_SCHEDULER_LOG_PATH = os.path.join("logs", "scheduler.log")
+DEFAULT_SCHEDULER_POLL_SECONDS = 60      # --loop 轮询间隔
 
 
 @dataclass
@@ -43,6 +60,21 @@ class AgentConfig:
     llm_strong_model: str = DEFAULT_LLM_STRONG_MODEL
     llm_max_retries: int = DEFAULT_LLM_MAX_RETRIES
     llm_timeout: int = DEFAULT_LLM_TIMEOUT
+    # M3: 画像/飞轮/校准/调度
+    explore_budget_default: int = DEFAULT_EXPLORE_BUDGET_DEFAULT
+    flywheel_window_days: int = DEFAULT_FLYWHEEL_WINDOW_DAYS
+    flywheel_promote_min_positive: int = DEFAULT_FLYWHEEL_PROMOTE_MIN_POSITIVE
+    flywheel_negative_eliminate: int = DEFAULT_FLYWHEEL_NEGATIVE_ELIMINATE
+    flywheel_idle_days: int = DEFAULT_FLYWHEEL_IDLE_DAYS
+    flywheel_explore_budget_min: int = DEFAULT_FLYWHEEL_EXPLORE_BUDGET_MIN
+    flywheel_explore_budget_max: int = DEFAULT_FLYWHEEL_EXPLORE_BUDGET_MAX
+    calibration_min_samples: int = DEFAULT_CALIBRATION_MIN_SAMPLES
+    calibration_fewshot_max: int = DEFAULT_CALIBRATION_FEWSHOT_MAX
+    scheduler_daily_time: str = DEFAULT_SCHEDULER_DAILY_TIME
+    scheduler_weekly_day: str = DEFAULT_SCHEDULER_WEEKLY_DAY
+    scheduler_weekly_time: str = DEFAULT_SCHEDULER_WEEKLY_TIME
+    scheduler_log_path: str = DEFAULT_SCHEDULER_LOG_PATH
+    scheduler_poll_seconds: int = DEFAULT_SCHEDULER_POLL_SECONDS
 
 
 _ENV_INT = {
@@ -57,6 +89,12 @@ _ENV_INT = {
     "DAILY_EXPLORE": "daily_explore",
     "LLM_MAX_RETRIES": "llm_max_retries",
     "LLM_TIMEOUT": "llm_timeout",
+    "FLYWHEEL_WINDOW_DAYS": "flywheel_window_days",
+    "FLYWHEEL_PROMOTE_MIN_POSITIVE": "flywheel_promote_min_positive",
+    "FLYWHEEL_NEGATIVE_ELIMINATE": "flywheel_negative_eliminate",
+    "FLYWHEEL_IDLE_DAYS": "flywheel_idle_days",
+    "CALIBRATION_MIN_SAMPLES": "calibration_min_samples",
+    "SCHEDULER_POLL_SECONDS": "scheduler_poll_seconds",
 }
 
 _ENV_STR = {
@@ -64,6 +102,10 @@ _ENV_STR = {
     "LLM_CHEAP_MODEL": "llm_cheap_model",
     "LLM_STRONG_MODEL": "llm_strong_model",
     "TREND_AGENT_REPORT_DIR": "report_dir",
+    "SCHEDULER_DAILY_TIME": "scheduler_daily_time",
+    "SCHEDULER_WEEKLY_DAY": "scheduler_weekly_day",
+    "SCHEDULER_WEEKLY_TIME": "scheduler_weekly_time",
+    "SCHEDULER_LOG_PATH": "scheduler_log_path",
 }
 
 
@@ -116,4 +158,31 @@ def load_config(config_path=None, env=None):
         raise ValueError("llm_max_retries 不能为负")
     if cfg.llm_timeout < 1:
         raise ValueError("llm_timeout 必须 >= 1")
+    if cfg.explore_budget_default < 0:
+        raise ValueError("explore_budget_default 不能为负")
+    if cfg.flywheel_window_days < 1:
+        raise ValueError("flywheel_window_days 必须 >= 1")
+    if cfg.flywheel_promote_min_positive < 1:
+        raise ValueError("flywheel_promote_min_positive 必须 >= 1")
+    if cfg.flywheel_negative_eliminate < 1:
+        raise ValueError("flywheel_negative_eliminate 必须 >= 1")
+    if cfg.flywheel_idle_days < 1:
+        raise ValueError("flywheel_idle_days 必须 >= 1")
+    if cfg.flywheel_explore_budget_min < 0 or cfg.flywheel_explore_budget_max < 0:
+        raise ValueError("探索预算上下限不能为负")
+    if cfg.flywheel_explore_budget_min > cfg.flywheel_explore_budget_max:
+        raise ValueError("flywheel_explore_budget_min 不能大于 max")
+    if cfg.calibration_min_samples < 1:
+        raise ValueError("calibration_min_samples 必须 >= 1")
+    if cfg.calibration_fewshot_max < 0:
+        raise ValueError("calibration_fewshot_max 不能为负")
+    for name in ("scheduler_daily_time", "scheduler_weekly_time"):
+        try:
+            datetime.strptime(getattr(cfg, name), "%H:%M")
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} 需要 HH:MM,得到 {getattr(cfg, name)!r}")
+    if str(cfg.scheduler_weekly_day).lower() not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
+        raise ValueError(f"scheduler_weekly_day 需要 mon..sun,得到 {cfg.scheduler_weekly_day!r}")
+    if cfg.scheduler_poll_seconds < 1:
+        raise ValueError("scheduler_poll_seconds 必须 >= 1")
     return cfg

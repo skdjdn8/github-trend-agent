@@ -23,12 +23,14 @@ import adapters
 import anchors
 import daily_report
 import explore
+import feedback
 import gate as gate_mod
 import github_api
 import metrics
 import offline
 import output
 import pipeline
+import profile as profile_mod
 import scoring
 import storage
 import tier2
@@ -134,6 +136,17 @@ def build_parser():
     ap.add_argument("--explore-reorder", nargs="+", default=None, metavar="FULL_NAME", help="按顺序重排探索池")
     ap.add_argument("--explore-reset", action="store_true", help="配合 --explore-seed:先清空探索池")
     ap.add_argument("--explore-list", action="store_true", help="列出探索池")
+    # M3:反馈/标签
+    ap.add_argument("--feedback", default=None, metavar="FULL_NAME", help="记录一条反馈(配合 --signal)")
+    ap.add_argument("--signal", default=None, help="配合 --feedback:up|down|star")
+    ap.add_argument("--dwell-ms", default=None, help="配合 --feedback:停留时长毫秒(非负整数)")
+    ap.add_argument("--import-feedback", default=None, metavar="PATH", help="批量导入反馈 JSON/CSV")
+    ap.add_argument("--labels-list", action="store_true", help="列出 labels 标签(便于人工核对)")
+    # M3:画像
+    ap.add_argument("--profile-show", action="store_true", help="显示用户画像(可解释推导结果)")
+    ap.add_argument("--profile-rebuild", action="store_true", help="从 labels/watchlist 重建画像")
+    ap.add_argument("--profile-set", nargs="+", default=None, metavar="KEY=VALUE", help="手工设置画像字段")
+    ap.add_argument("--profile-import", default=None, metavar="PATH", help="导入画像 JSON")
     return ap
 
 
@@ -158,8 +171,11 @@ def _handle_db_commands(args, cfg):
     pool_cmds = any([args.explore_add, args.explore_remove, args.explore_seed,
                      args.explore_reorder, args.explore_list])
     watch_cmds = any([args.watchlist_add, args.watchlist_remove, args.watchlist_list])
+    feedback_cmds = any([args.feedback, args.import_feedback is not None, args.labels_list])
+    profile_cmds = any([args.profile_show, args.profile_rebuild, args.profile_set,
+                        args.profile_import])
     if not any([args.init_db, args.import_seed is not None, args.set_signal, args.show_market,
-                pool_cmds, watch_cmds]):
+                pool_cmds, watch_cmds, feedback_cmds, profile_cmds]):
         return False, 0
     db_path = storage.resolve_db_path(args.db)
     conn = _open_db(db_path)
@@ -226,9 +242,88 @@ def _handle_db_commands(args, cfg):
                 print("(市场信号表为空)")
             for stack, sig in signals.items():
                 print(f"  {stack:<12} level={sig['level']:<10} source={sig.get('source') or '-':<10} updated_at={sig['updated_at']}")
+        # ---- 反馈/标签(M3) ----
+        rc = 0
+        if args.feedback:
+            if not args.signal:
+                print("--feedback 需要同时提供 --signal up|down|star", file=sys.stderr)
+                return True, 2
+            try:
+                res = feedback.record(conn, args.feedback, args.signal,
+                                      date=args.date or cmd_date, dwell_ms=args.dwell_ms,
+                                      source=args.source)
+            except feedback.FeedbackError as e:
+                print(f"反馈校验失败: {e}", file=sys.stderr)
+                return True, 2
+            print(f"反馈 {res['action']}: {res['full_name']} signal={res['signal']} "
+                  f"date={res['date']} source={res['source']} dwell_ms={res.get('dwell_ms')} id={res['id']}")
+        if args.import_feedback is not None:
+            try:
+                res = feedback.import_file(conn, args.import_feedback,
+                                           default_source=args.source, default_date=cmd_date)
+            except feedback.FeedbackError as e:
+                print(f"反馈导入失败: {e}", file=sys.stderr)
+                return True, 2
+            print(f"反馈导入: total={res['total']} inserted={res['inserted']} "
+                  f"duplicates={res['duplicates']} invalid={res['invalid']} "
+                  f"default_source={args.source}")
+            for err in res["errors"]:
+                print(f"  [invalid #{err['index']}] {err['error']}", file=sys.stderr)
+            if res["invalid"]:
+                rc = 2
+        if args.labels_list:
+            labels = feedback.list_feedback(conn, date=args.date)
+            if not labels:
+                print("(labels 为空)")
+            for lb in labels:
+                print(f"  {lb['date']} {lb['full_name']:<36} signal={lb.get('feedback'):<5} "
+                      f"dwell_ms={lb.get('dwell_ms')} source={lb.get('source') or '-'} id={lb['id']}")
+            s = feedback.summarize(conn, date=args.date)
+            print(f"labels 汇总: total={s['total']} up={s['signals']['up']} "
+                  f"down={s['signals']['down']} star={s['signals']['star']} sources={s['sources']}")
+        # ---- 画像(M3) ----
+        if args.profile_rebuild:
+            prof = profile_mod.rebuild_profile(conn, cfg=cfg)
+            print(f"画像已重建: label_count={prof['label_count']} "
+                  f"preferred_langs={prof['preferred_langs']} explore_budget={prof['explore_budget']}")
+        if args.profile_set is not None:
+            try:
+                prof = profile_mod.set_fields(conn, args.profile_set, cfg=cfg)
+            except ValueError as e:
+                print(f"画像设置失败: {e}", file=sys.stderr)
+                return True, 2
+            print(f"画像已更新(manual_set): preferred_langs={prof.get('preferred_langs')} "
+                  f"explore_budget={prof.get('explore_budget')}")
+        if args.profile_import is not None:
+            try:
+                prof = profile_mod.import_profile(conn, args.profile_import, cfg=cfg)
+            except (OSError, ValueError) as e:
+                print(f"画像导入失败: {e}", file=sys.stderr)
+                return True, 2
+            print(f"画像已导入: preferred_langs={prof.get('preferred_langs')} "
+                  f"explore_budget={prof.get('explore_budget')}")
+        if args.profile_show:
+            prof = profile_mod.get_profile(conn)
+            if not prof:
+                print("(画像为空: 无 labels/watchlist 推导结果;个性化不生效,行为与 M2b 一致)")
+            else:
+                print(f"画像: label_count={prof.get('label_count')} "
+                      f"watchlist_count={prof.get('watchlist_count')} source={prof.get('source')}")
+                print(f"  behavior={json.dumps(prof.get('behavior'), ensure_ascii=False)}")
+                print(f"  language_weights={json.dumps(prof.get('language_weights'), ensure_ascii=False)}")
+                print(f"  lang_bucket_weights={json.dumps(prof.get('lang_bucket_weights'), ensure_ascii=False)}")
+                print(f"  preferred_langs={prof.get('preferred_langs')} "
+                      f"preferred_lang_buckets={prof.get('preferred_lang_buckets')}")
+                print(f"  explore_budget={prof.get('explore_budget')} "
+                      f"(base={prof.get('explore_budget_base')} "
+                      f"adjustment={prof.get('explore_budget_adjustment')} "
+                      f"bounds={prof.get('explore_budget_bounds')})")
+                dq = prof.get("data_quality") or {}
+                print(f"  data_quality: {dq.get('note')}")
+                print(f"  scope: {(prof.get('rules') or {}).get('personalization_scope')}")
         if args.init_db and not (args.import_seed is not None or args.set_signal or args.show_market):
             print(f"DB 已初始化/迁移: {db_path} (schema v{storage.schema_version(conn)})")
-        return True, 0
+        return True, rc
     finally:
         conn.close()
 

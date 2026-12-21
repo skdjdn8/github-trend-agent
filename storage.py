@@ -10,7 +10,7 @@ from datetime import date as date_cls, datetime, timedelta, timezone
 
 DEFAULT_DB_REL = os.path.join("data", "trend_agent.db")
 ENV_DB = "TREND_AGENT_DB"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # ---------------- schema ----------------
 _MIGRATION_V1 = """
@@ -216,7 +216,22 @@ CREATE INDEX IF NOT EXISTS idx_llm_judgments_date ON llm_judgments(date, stage);
 CREATE INDEX IF NOT EXISTS idx_watchlist_events_date ON watchlist_events(date);
 """
 
-_MIGRATIONS = [(1, _MIGRATION_V1), (2, _MIGRATION_V2)]
+_MIGRATION_V3 = """
+CREATE TABLE IF NOT EXISTS flywheel_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id     INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    date        TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    detail      TEXT,
+    dry_run     INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_flywheel_events_date ON flywheel_events(date, action);
+CREATE INDEX IF NOT EXISTS idx_labels_source ON labels(source);
+"""
+
+_MIGRATIONS = [(1, _MIGRATION_V1), (2, _MIGRATION_V2), (3, _MIGRATION_V3)]
 
 
 def resolve_db_path(cli_db=None, env=None, base_dir=None):
