@@ -1,12 +1,13 @@
-# GitHub 趋势 Agent — v5 M3
+# GitHub 趋势 Agent — v5 M3(真实路径 / DeepSeek 验证)
 
 核心链路:`T0 粗筛 → Tier1 元数据 → Tier2 深挖 → trend_score → gate 三态 → LLM 两级评判(pass)
 → daily 四栏 + weekly 周报 → 反馈/画像/飞轮 → 离线校准 → 调度`。
 纯标准库、零第三方依赖;不联网也能用 `--offline` / `--offline-m3` 跑通完整闭环(含 mock LLM、缓存、探索池、关注池、反馈、画像、飞轮、校准、调度)。
 
 > **诚实边界**:所有离线 fixture / mock LLM 输出均明确标记(`offline_fixture` / `mock`),不代表真实用户反馈、
-> 真实 LLM 判断或真实采用数据。当前无真实 `GH_TOKEN` / `LLM_API_KEY` / 真实 JD/adoption 数据源,
-> 相关外部路径仅实现代码与降级逻辑,未做真实联网验证(详见 `REPORT.md` 迭代 #6)。
+> 真实 LLM 判断或真实采用数据。2026-12-21 已用 DeepSeek(`deepseek-flash` cheap / `deepseek-v4-pro` strong)
+> 对真实 GitHub 匿名抓取结果完成真实两级 LLM 校验;真实路径持久化与调度修复见 `REPORT.md` 迭代 #7。
+> 但当前仍无 `GH_TOKEN`,token/GraphQL 路径、真实 JD/adoption 数据源、真实用户反馈与人工复核未验证。
 
 ## 运行
 
@@ -25,6 +26,7 @@ python main.py --offline-m3 --db logs/offline_m3.db --report-dir logs/reports_m3
 python -m unittest -v
 
 # 5) 真实数据(未认证:Search 10/min,REST 60/hr)
+#    扫描会持久化 scores/gate,并自动生成 v5 daily(有 LLM key 时调用真实模型;否则 llm_status=unavailable)
 python main.py --top-n 20 --window-days 90
 
 # 6) 真实数据(带 token:GraphQL 批量 Tier1)
@@ -39,7 +41,7 @@ python main.py --top-n 20 --window-days 90
 | `--mock` | 旧 5 样本自测;默认 `:memory:` 库,`--db` 可指定文件 |
 | `--offline` | 无网络 fixture 全链路(T0→T1→T2→score→gate→daily(mock LLM)→weekly→落库/报告) |
 | `--offline-m3` | M3 最终离线闭环(需文件 DB;包含反馈/画像/飞轮/校准/下一轮;报告写清 mock/fixture 标记) |
-| `--daily` | 仅生成某日 daily 报告(消费 DB 已有 scores/gate/LLM 结果;同日幂等) |
+| `--daily` | 生成/复用某日 daily 报告(消费 DB 已有 scores/gate/LLM 结果;同日幂等) |
 | `--weekly` | 生成周报(完整 top10 + 主题 + 动量;基于 DB 周维度汇总) |
 | `--date YYYY-MM-DD` | 指定日期(默认今天 UTC;用于 daily/weekly/关注池/探索池/反馈/飞轮) |
 | `--report-dir DIR` | 报告输出目录(默认 `logs/reports`;也可用 `TREND_AGENT_REPORT_DIR`) |
@@ -106,6 +108,14 @@ python main.py --top-n 20 --window-days 90
 - **mock 模式**:`--offline` / `--offline-m3` 使用确定性 `MockLLMProvider`;`--daily --llm-mock` 也可显式启用。
   mock 输出在 `tech_stack`/`reason`/`unverified_flags`/报告 `llm_status=mock` 中明确标记,**不代表真实 LLM 判断**。
 - **缓存**:`llm_cache` 表。相同 key 复用强模型结果(状态 `cached`);任一要素变化即失效重判。
+- **DeepSeek 示例(本次真实验证模型)**:设置 `LLM_API_KEY`、`LLM_API_BASE=https://api.deepseek.com/v1`、
+  `LLM_CHEAP_MODEL=deepseek-flash`、`LLM_STRONG_MODEL=deepseek-v4-pro`。本项目只读取 `LLM_API_KEY`,
+  不会自动读取其他名称的用户变量(如 `DeepSeek` / `DEEPSEEK_API_KEY`);若 key 存在别处,请在启动进程内映射,
+  不要把 key 写入文件或日志。
+- **真实验证(迭代 #7)**:匿名真实扫描 4 个候选(gate:unknown=2/pass=2)成功落 `scores=4` 并自动生成 v5 daily;
+  随后在同一真实 DB 上用 DeepSeek `deepseek-flash` → `deepseek-v4-pro` 重生成 daily,strong 评判 2/2 通过严格校验
+  (quality=44/38,verdict=no,errors=[]);早期用 `deepseek-chat` 做 strong 时因 quality 公式不一致被校验拒绝,
+  保留严格校验、未绕过。
 
 ## 反馈/标签采集(M3 ①)
 
@@ -196,7 +206,8 @@ python main.py --top-n 20 --window-days 90
 - 任务内容:
   - `daily`(每日):按模式执行每日抓取/评分与 daily 报告;随后触发 `flywheel`。
     - `cfg.offline`(或 `scheduler.py --offline`):明确标记的 offline fixture + mock LLM 全链路(需文件 DB);
-    - 有 `GH_TOKEN`:真实抓取路径;
+    - 有 `GH_TOKEN`:真实抓取路径;抓取落库后自动生成 v5 daily(无 LLM key 时记 `llm_status=unavailable`),
+      scheduler detail 记录 daily 统计/llm_status;
     - 无 `GH_TOKEN`:优雅降级为 `degraded_no_token`(不联网/不伪造;仅基于 DB 已有 scores 生成 daily)或
       `degraded_no_token_no_data`(当日无数据则不写 daily);无 `LLM_API_KEY` 时由 daily 记 `llm_status=unavailable`。
   - `weekly`(每周日):生成 weekly 周报;随后触发 `flywheel` + `calibrate`(校准不自动启用)。
@@ -319,7 +330,8 @@ fixture → 评分 → mock LLM → day0 daily/weekly → 反馈 fixture(`source
 
 ## 边界与未验证项
 
-- 真实 `GH_TOKEN` / GraphQL 抓取、真实 `LLM_API_KEY` 调用、真实 JD/adoption 数据源、真实用户反馈与人工复核
-  **均未在本轮验证**(无凭据);只实现代码、mock/离线验证与文档。
+- 已做真实 LLM 验证(2026-12-21,DeepSeek)与真实匿名 GitHub 抓取;真实路径的 scores/gate 持久化与
+  scheduler token 分支的 daily 生成已补齐。仍无 `GH_TOKEN`:token/GraphQL 分支、Tier1 GraphQL 分页/限流
+  未验证;真实 JD/adoption 数据源、真实用户反馈与人工复核也未验证。
 - 画像/校准基于本地少量 labels(离线闭环为 fixture),**不是真实大样本画像**,校准权重可能过拟合,默认不启用。
 - 调度器不自动注册系统任务;Windows 脚本与命令需用户手动执行。

@@ -485,3 +485,77 @@ M3 闭环摘要文件: <report-dir>/m3-offline-summary.json
 3. 真实 JD 提及/生产采用(dependents/downloads)数据源:替换手写 seed 与 fixture,再校准 gate adoption 门槛。
 4. 真实用户反馈(👍👎/star/dwell)与人工周报复核:替换 `offline_fixture` labels,再评估画像与校准是否有效、是否过拟合。
 5. Windows 任务计划程序注册与长期 `--loop` 运行:由用户按 README/脚本手动执行并观察日志。
+
+# GitHub 趋势 Agent — 迭代报告 #7(真实路径补齐 + DeepSeek 真实两级 LLM 验证)
+
+> 后续更正:迭代 #6 中「真实 LLM 未验证」「真实扫描后需手工补 scores」在本轮已更新。本节记录真实 GitHub 匿名扫描与 DeepSeek 真实 LLM 的实测结果;真实路径已经没有「扫描后 daily 空报告」问题。
+
+## 一、好的点
+
+1. **真实数据路径真正接上 daily。** `main._run_real` 在真实抓取后与 offline 共用 `pipeline.persist_scores`,把 `trend_score`/`gate_result` 写入 `scores`/`repos`,并在有数据时自动生成 v5 daily;`repos` 的 gate/trend 不再只存在于内存输出。同日幂等仍由 daily_reports 保证。
+2. **调度 token 分支不再只抓取。** `scheduler.run_daily_task` 的 `GH_TOKEN` 分支在 `_run_real` 完成后读取当日 scores 并调用 `daily_report.generate_daily`;detail/runs 记录 daily stats/llm_status;无数据时不写空报告。scheduler 与直接 CLI 行为一致。
+3. **校准权重与真实路径对齐。** 真实路径现在读取 `calibration.active_settings`;仅在显式启用校准版本时使用校准 trend 权重,未启用保持 v5 基线。
+4. **真实 DeepSeek 两级 LLM 验证成功。** 真实抓取 DB 上用 `deepseek-flash`(cheap) → `deepseek-v4-pro`(strong)生成 daily:2 个 pass 的 cheap 均 `weak_yes`,strong 2/2 通过严格校验(`quality=44/38`,`verdict=no`,`errors=[]`);`llm_cache` 4 条并按 model 区分;真实 `--weekly` 也能消费该真实 DB(4 条,动量因缺上周快照标注 `proxy`)。
+5. **严格校验真的会拒绝不满足公式的输出。** 早先用 `deepseek-chat` 做 strong 时,多次尝试返回 `quality_score=36` 或 30,均与 scores 按公式得到的 44 不一致,被 `quality_score` 校验拒绝;没有为通过而放宽校验或伪造分数。换用 `deepseek-v4-pro` 后通过。
+6. **回归测试补齐。** 新增真实路径持久化/自动 daily 回归与 scheduler token 分支生成 daily 测试;测试数 187→190,全部纯 mock/临时 DB,不联网、不使用真实 key。
+
+## 二、问题与取舍
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 真实扫描后自动生成 daily | 是;有数据时 `_run_real` 直接生成 | 修复「扫描有数据但 `--daily` 空」的断链;不再要求手工补运行 |
+| 真实扫描没有 LLM key | 仍生成 daily,provider 记 `unavailable` | 不伪造 LLM 判断;趋势分/三栏仍可用 |
+| Token 调度与 CLI 的 daily | 都由 `daily_report.generate_daily` 产出,报告幂等复用 | 避免双份不同结果;LLM 不会被重复调用 |
+| 真实路径校准权重 | 启用时生效,否则基线 | 防止校准只在 offline 生效 |
+| DeepSeek 强模型 | 成功组合用 `deepseek-v4-pro`;失败样例 `deepseek-chat` | 强模型需能稳定遵循 formula;严格校验不能为通过而放宽 |
+| 用户 key 变量名 | 用户变量 `DeepSeek` 未被代码读取;本次仅进程内映射为 `LLM_API_KEY` | 不复制/不写 key;项目仍按约定读取 `LLM_API_KEY` |
+| 环境变量兼容 | 本轮未让代码自动读取 `DeepSeek`/`DEEPSEEK_API_KEY` | 保持 v5 的 `LLM_API_KEY` 约定;可作为后续小改动 |
+| 本周真实动量 | 无上周快照,标 `proxy` | 不把趋势代理伪装成真实 star 差值 |
+
+### 仍未验证 / 阻塞 / 风险(如实标明)
+
+1. **真实 `GH_TOKEN` / GraphQL 分支未验证**:本轮 GitHub 抓取均为匿名;Tier1 走 REST,token GraphQL 批量与分页/限流未实测;调度 token 分支只用 mock `_run_real` 验证接线。匿名 Search 配额在多轮实测后曾耗尽。
+2. **真实 LLM 样本仍小**:真实 pass 仅 2 个(4 候选),strong verdict 均为 `no`(与 README/社区证据缺失有关);真实校准启用+few-shot prompt 未在真实 LLM 上跑,模型成本/长期稳定性/失败率未知。另有直接真实扫描 `--top-n 2` 得 `pass=0`,自动 daily 正常但没有触发 LLM。
+3. **真实 JD/adoption 源缺失**:dependents 适配器 unavailable;adoption 门槛仍待真实数据校准;market_signal 仍 7 条手写 seed。
+4. **真实用户反馈与人工复核缺失**:labels 仍为 fixture/未真正采集。
+5. **Windows 调度未注册**:脚本/命令已提供,需用户决定;`--loop` 未长期运行。
+6. **模型选择**:成功组合为 `deepseek-flash`+`deepseek-v4-pro`;`deepseek-chat` 作为 strong 的真实失败说明必须保留严格公式校验。更换模型前建议先跑小样本验证 JSON/算术/证据格式。
+
+## 三、验收证据
+
+### 3.1 测试
+
+```text
+python -W ignore -m unittest -q
+Ran 190 tests ... OK
+```
+
+新增测试:`test_real_path.py`(2:真实扫描 mock 后 scores/gate 落库+自动 daily;`--daily` 消费已落库 scores 非空)、`test_scheduler.py`(1:token 分支扫描后自动生成 daily 并记录 stats/llm_status)。原有 187 条全部保留通过。
+
+### 3.2 真实 GitHub 与 DeepSeek
+
+- **真实路径修复前**:匿名扫描 `--top-n 4 --tier2-n 2` → unknown=2/pass=2/fail=0;直接 `--daily` 得到 unknown=0/pass=0/fail=0(空报告),定位为 scores/gate 未落库。
+- **修复后**:同一类型真实扫描输出 `v5 落库: scores=4`;自动生成 `daily-2026-12-21.md/.json`;`repos` 有 gate/trend,`scores=4`。
+- **真实 LLM 成功 (plain)**:`cheap=deepseek-flash`、`strong=deepseek-v4-pro`;strong 2/2 通过;
+  `llm={status: configured, provider: openai_compatible, judged_pass: 2, status_counts: {ok: 2}, errors: []}`;
+  两个 familiar 的 quality=44/38、verdict=no;`llm_cache` 4 条,model 字段分别为 `deepseek-flash` / `deepseek-v4-pro`。
+- **严格校验失败样例**:`deepseek-chat` 作为 strong 时,两个 pass 的多次尝试出现 `quality_score=36` 或 30,均与公式 44 不一致的 validation 错误;`daily` 的 familiar 显示 `quality=None/verdict=-`。
+- **真实 weekly**:在真实 DB 上生成 `weekly-2026-W52.md/.json`,4 条 top10,动量标 `proxy`(无上周快照)。
+- **另一直接真实扫描**:`--top-n 2 --tier2-n 2` 得 unknown=2/pass=0,自动落 `scores=2` 并生成 daily;无 pass 所以不触发 LLM,确认了无 pass 的降级/不伪造路径。
+- 证据目录:
+  - `C:\Users\32787\Downloads\deepseek-real-check-fixed-20261221-210419`(修复后真实扫描 + deepseek-chat strong 校验失败)
+  - `C:\Users\32787\Downloads\deepseek-real-llm-models-20261221-210642`(同一真实 DB 用 flash/v4-pro 重生成 daily + weekly)
+  - `C:\Users\32787\Downloads\deepseek-real-final-20261221-211354`(pass=0 的直接真实扫描 + 自动 daily)
+
+### 3.3 commits
+
+- `8a33779` fix(real): persist v5 scores/gate and generate daily after real scans and token scheduler runs.
+- 本报告 + README 的文档提交在随后 commit 中。
+
+### 3.4 仍需用户提供/决定
+
+1. 真实 `GH_TOKEN`(或提升匿名额度)后才能验证 GraphQL/Tier1 批量、scheduler token 真实路径与分页/限流。
+2. 真实 JD 提及 / 生产采用(dependents/downloads)数据源与 adoption 门槛口径。
+3. 真实用户反馈(👍👎/star/dwell)与人工周报复核。
+4. Windows 任务计划程序注册与长期 `--loop` 运行。
+5. 是否让程序兼容 `DeepSeek`/`DEEPSEEK_API_KEY` 等已有变量名;当前只读取 `LLM_API_KEY`。
