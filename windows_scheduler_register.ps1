@@ -10,7 +10,7 @@
 #   - 可通过 -DbPath 指定 DB;不配置 GH_TOKEN/LLM_API_KEY 时会优雅降级并如实写日志(不伪造数据)。
 #   - 日志:logs\scheduler.log(由 scheduler 写入)与 logs\scheduler_task.log(任务计划重定向)。
 param(
-    [string]$ProjectDir = $PSScriptRoot,
+    [string]$ProjectDir = "",
     [string]$Python = "python",
     [string]$DbPath = "",
     [string]$DailyTime = "09:00",
@@ -19,13 +19,14 @@ param(
     [switch]$DryRun
 )
 
+if (-not $ProjectDir) { $ProjectDir = $PSScriptRoot }
 $dailyTask = "TrendAgent-Daily"
 $weeklyTask = "TrendAgent-Weekly"
 $logDir = Join-Path $ProjectDir "logs"
 $taskLog = Join-Path $logDir "scheduler_task.log"
 $dbArg = if ($DbPath) { " --db `"$DbPath`"" } else { "" }
 
-$dailyCmd = "cmd /c cd /d `"$ProjectDir`" && if not exist `"$logDir`" mkdir `"$logDir`" && $Python scheduler.py --run-due$dbArg >> `"$taskLog`" 2>&1"
+$dailyCmd = "cmd /c cd /d `"$ProjectDir`" && $Python scheduler.py --run-due$dbArg >> `"$taskLog`" 2>&1"
 $weeklyCmd = $dailyCmd
 
 $dailyArgs = @(
@@ -50,6 +51,7 @@ if ($DryRun) {
     exit 0
 }
 
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
 & schtasks @dailyArgs
 if ($LASTEXITCODE -ne 0) { Write-Error "创建每日任务失败"; exit $LASTEXITCODE }
 & schtasks @weeklyArgs

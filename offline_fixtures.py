@@ -162,3 +162,30 @@ def build(now):
         "tier2_by_name": tier2_by_name,
         "history": history,
     }
+
+
+def feedback_items(date0, date_prev=None):
+    """M3 离线闭环 fixture 反馈:全部显式标记 source=offline_fixture(非真实用户反馈)。
+
+    覆盖:正向(up/star)晋升门槛、负向(down)淘汰、行为统计/语言偏好、校准样本(few-shot)。
+    """
+    date_prev = date_prev or date0
+    src = "offline_fixture"
+    return [
+        # 正向:go/agent-kit / ml/py-agent / sys/cpp-db 各 2 次 → 达到默认晋升门槛 2
+        {"full_name": "go/agent-kit", "signal": "up", "date": date0, "dwell_ms": 4200, "source": src},
+        {"full_name": "go/agent-kit", "signal": "star", "date": date0, "dwell_ms": 1500, "source": src},
+        {"full_name": "ml/py-agent", "signal": "up", "date": date0, "dwell_ms": 3100, "source": src},
+        {"full_name": "ml/py-agent", "signal": "star", "date": date0, "dwell_ms": 900, "source": src},
+        {"full_name": "sys/cpp-db", "signal": "up", "date": date0, "dwell_ms": 2600, "source": src},
+        {"full_name": "sys/cpp-db", "signal": "star", "date": date0, "dwell_ms": 1200, "source": src},
+        # 单次正向:不足以晋升,但进入行为统计/偏好
+        {"full_name": "new/rust-tool", "signal": "up", "date": date0, "dwell_ms": 1800, "source": src},
+        {"full_name": "new/ts-bundler", "signal": "star", "date": date0, "dwell_ms": 700, "source": src},
+        {"full_name": "jvm/spring-like", "signal": "up", "date": date_prev, "dwell_ms": 2200, "source": src},
+        # 负向:legacy/php-cms(已在 fixture 关注池)2 次 down → 淘汰并下调探索预算
+        {"full_name": "legacy/php-cms", "signal": "down", "date": date_prev, "dwell_ms": 300, "source": src},
+        {"full_name": "legacy/php-cms", "signal": "down", "date": date0, "dwell_ms": 250, "source": src},
+        {"full_name": "legacy/php-blog", "signal": "down", "date": date0, "dwell_ms": 400, "source": src},
+        {"full_name": "new/zig-crypto", "signal": "down", "date": date0, "dwell_ms": 350, "source": src},
+    ]

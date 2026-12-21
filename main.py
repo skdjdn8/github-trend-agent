@@ -104,6 +104,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description="GitHub 趋势 Agent v5 M2a")
     ap.add_argument("--mock", action="store_true", help="无网络 5 样本自测(保留旧行为)")
     ap.add_argument("--offline", action="store_true", help="无网络完整链路(fixture T0→T1→T2→score→gate→daily/weekly)")
+    ap.add_argument("--offline-m3", action="store_true", help="M3 最终离线闭环(fixture→daily/weekly→反馈→画像/飞轮→校准→下一轮;需文件 DB)")
     ap.add_argument("--daily", action="store_true", help="仅生成某日 daily 报告(消费 DB 已有 scores/gate/LLM 结果)")
     ap.add_argument("--weekly", action="store_true", help="生成周报(top10+主题+动量,消费 DB 已有数据)")
     ap.add_argument("--report-dir", default=None, help="报告输出目录(默认 logs/reports)")
@@ -613,6 +614,8 @@ def main(argv=None):
         if rc == 0 and args.weekly:
             rc = _run_weekly(cfg, args)
         return rc
+    if args.offline_m3:
+        return offline.run_offline_m3(cfg, now, seed_data=load_seed())
     if args.mock and not args.offline:
         return _run_mock(cfg, now, args)
     if cfg.offline:

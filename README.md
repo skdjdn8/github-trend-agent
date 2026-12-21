@@ -1,8 +1,12 @@
-# GitHub 趋势 Agent — v5 M2b
+# GitHub 趋势 Agent — v5 M3
 
 核心链路:`T0 粗筛 → Tier1 元数据 → Tier2 深挖 → trend_score → gate 三态 → LLM 两级评判(pass)
-→ daily 四栏(新面孔/熟悉项/探索/关注池变化) + weekly 周报(top10/主题/动量)`。
-纯标准库、零第三方依赖;不联网也能用 `--offline` 跑通完整链路(含 mock LLM、缓存、探索池、关注池、报告文件)。
+→ daily 四栏 + weekly 周报 → 反馈/画像/飞轮 → 离线校准 → 调度`。
+纯标准库、零第三方依赖;不联网也能用 `--offline` / `--offline-m3` 跑通完整闭环(含 mock LLM、缓存、探索池、关注池、反馈、画像、飞轮、校准、调度)。
+
+> **诚实边界**:所有离线 fixture / mock LLM 输出均明确标记(`offline_fixture` / `mock`),不代表真实用户反馈、
+> 真实 LLM 判断或真实采用数据。当前无真实 `GH_TOKEN` / `LLM_API_KEY` / 真实 JD/adoption 数据源,
+> 相关外部路径仅实现代码与降级逻辑,未做真实联网验证(详见 `REPORT.md` 迭代 #6)。
 
 ## 运行
 
@@ -10,17 +14,20 @@
 # 1) mock:无网络 5 样本自测(默认内存 DB,不触碰 data/trend_agent.db;保留旧行为)
 python main.py --mock
 
-# 2) 离线端到端(fixture,完整链路 + mock LLM + daily/weekly + 落库/报告文件)
+# 2) 离线端到端(M2b 语义保留:fixture + mock LLM + daily/weekly + 落库/报告文件)
 python main.py --offline --db :memory:
 python main.py --offline --db logs/offline.db --report-dir logs/reports
 
-# 3) 离线测试(纯 mock,不联网)
+# 3) M3 最终离线闭环(fixture→评分→mock LLM→daily/weekly→反馈→画像/飞轮→校准→下一轮;需文件 DB)
+python main.py --offline-m3 --db logs/offline_m3.db --report-dir logs/reports_m3
+
+# 4) 离线测试(纯 mock,不联网,只用临时 DB)
 python -m unittest -v
 
-# 4) 真实数据(未认证:Search 10/min,REST 60/hr)
+# 5) 真实数据(未认证:Search 10/min,REST 60/hr)
 python main.py --top-n 20 --window-days 90
 
-# 5) 真实数据(带 token:GraphQL 批量 Tier1)
+# 6) 真实数据(带 token:GraphQL 批量 Tier1)
 #    Windows: set GH_TOKEN=ghp_xxx && python main.py
 #    bash:    export GH_TOKEN=ghp_xxx && python main.py
 ```
@@ -31,9 +38,10 @@ python main.py --top-n 20 --window-days 90
 |---|---|
 | `--mock` | 旧 5 样本自测;默认 `:memory:` 库,`--db` 可指定文件 |
 | `--offline` | 无网络 fixture 全链路(T0→T1→T2→score→gate→daily(mock LLM)→weekly→落库/报告) |
+| `--offline-m3` | M3 最终离线闭环(需文件 DB;包含反馈/画像/飞轮/校准/下一轮;报告写清 mock/fixture 标记) |
 | `--daily` | 仅生成某日 daily 报告(消费 DB 已有 scores/gate/LLM 结果;同日幂等) |
 | `--weekly` | 生成周报(完整 top10 + 主题 + 动量;基于 DB 周维度汇总) |
-| `--date YYYY-MM-DD` | 指定日期(默认今天 UTC;用于 daily/weekly/关注池/探索池命令) |
+| `--date YYYY-MM-DD` | 指定日期(默认今天 UTC;用于 daily/weekly/关注池/探索池/反馈/飞轮) |
 | `--report-dir DIR` | 报告输出目录(默认 `logs/reports`;也可用 `TREND_AGENT_REPORT_DIR`) |
 | `--llm-mock` | 使用确定性 mock LLM(离线测试用;输出明确标记 mock,不冒充真实 LLM) |
 | `--daily-new N` / `--daily-familiar N` / `--daily-explore N` | daily 配额覆盖(默认 5 / 3 / 2) |
@@ -42,8 +50,8 @@ python main.py --top-n 20 --window-days 90
 | `--tier2-n N` | Tier2 深挖数量上限(默认 30,实际取 `min(len(rows), N)`) |
 | `--skip-tier2` | 跳过 Tier2 深挖 |
 | `--window-days N` | T0 `created` 窗口天数(默认 90;不静默改变默认) |
-| `--config PATH` | JSON 配置文件(阈值/配额/LLM base/model 等) |
-| `--init-db` | 仅初始化/迁移 DB |
+| `--config PATH` | JSON 配置文件(阈值/配额/LLM/飞轮/校准/调度等) |
+| `--init-db` | 仅初始化/迁移 DB(schema v3) |
 | `--import-seed [PATH]` | 把市场信号 seed JSON 导入 DB(保留 level/source/updated_at) |
 | `--set-signal STACK --level rising\|neutral\|declining [--source S] [--updated-at YYYY-MM-DD]` | 手工写入/更新语言级市场信号 |
 | `--show-market` | 打印 DB 中的市场信号 |
@@ -53,6 +61,17 @@ python main.py --top-n 20 --window-days 90
 | `--explore-seed NAME... [--explore-reset]` | 按顺序显式 seed 探索池(重复注入幂等) |
 | `--explore-reorder NAME...` | 按顺序重排探索池优先级 |
 | `--explore-list` | 列出探索池 |
+| `--feedback NAME --signal up\|down\|star [--dwell-ms N] [--source S] [--date D]` | 记录一条用户反馈/标签 |
+| `--import-feedback PATH [--source S]` | 批量导入反馈 JSON/CSV(重复键幂等跳过;默认 source 传给缺失行) |
+| `--labels-list` | 列出 labels 并汇总(可配合 `--date` 过滤) |
+| `--profile-rebuild` / `--profile-show` | 从 labels/watchlist 重建画像 / 显示可解释画像 |
+| `--profile-set KEY=VALUE ...` / `--profile-import PATH` | 手工设置/导入画像字段(可选入口) |
+| `--flywheel` / `--flywheel-dry-run` | 运行飞轮(晋升/降级/淘汰 + 探索预算)/ 仅输出 dry-run 摘要不写库 |
+| `--calibrate` | 基于已标注 labels 离线校准(样本不足→`pending` 保持基线) |
+| `--calibrate-enable` / `--calibrate-disable` | 显式启用当前 ready 校准版本 / 回退 v5 基线(保留校准记录) |
+| `--calibration-show` | 显示校准状态、基线/校准权重、few-shot ids、生效版本 |
+| `--scheduler-run-due` / `--scheduler-run-now` / `--scheduler-status` | 调度入口(等价于 `scheduler.py`;`--scheduler-task` 可限定任务) |
+| `--scheduler-now ISO` | 调度假时钟(测试/补跑指定时间) |
 
 ## LLM 两级评判(⑤)
 
@@ -60,96 +79,247 @@ python main.py --top-n 20 --window-days 90
 - 两级流程:**便宜模型 verdict → 强模型 rubric**。
   - 便宜模型只判断「是否值得进入强模型 rubric」,不评估就业价值、不输出分数。
   - `strong_yes` / `weak_yes` → 进入强模型;`no` → 跳过强模型(记录 `skipped_cheap_no`)。
-  - 便宜模型调用/校验失败 → 保守直通强模型并记录 `cheap_status=validation|provider`(不静默丢失,也不编造)。
-- 强模型 prompt 使用架构文档附录 A 完整 rubric,填入 `full_name`、gate 结果、市场信号、
+  - 便宜模型调用/校验失败 → 保守直通强模型并记录 `cheap_status=validation|provider`。
+- 强模型 prompt 使用架构文档附录 A 完整 rubric,填 `full_name`、gate 结果、市场信号、
   归一化元数据(分位数/子项 + pulse 标签,不含原始 stars/forks)、README 节选。
-- 强制 `temperature=0`、严格 JSON;校验 `scores`(problem/trend/substance/growth/lifecycle 各 0–5)、
-  `verdict` 枚举(`strong_yes|weak_yes|no`)、`quality_score` 加权公式
-  `(0.30·trend + 0.30·substance + 0.20·growth + 0.10·problem + 0.10·lifecycle) × 20`
-  (容差 0.05)、`evidence`(claim/quote/level SELF|DATA)、`reason`、`unverified_flags`。
-  校验失败按 `llm_max_retries` 重试,最终失败记录错误到 `llm_judgments`/报告,不伪造分数。
+- 强制 `temperature=0`、严格 JSON;校验 `scores`(5 维 0–5)、`verdict` 枚举、`quality_score` 加权公式
+  `(0.30·trend + 0.30·substance + 0.20·growth + 0.10·problem + 0.10·lifecycle) × 20`(容差 0.05)、
+  `evidence`(claim/quote/level SELF|DATA)、`reason`、`unverified_flags`。失败按 `llm_max_retries` 重试并记录,不伪造分数。
+- 缓存 key 至少含 README SHA + 最新 commit SHA + release 数 + prompt 版本(另含 full_name/stage/model;
+  校准启用时另含校准版本,见下文「离线校准」)。
+- 无 `LLM_API_KEY` 时 `llm_status=unavailable`,不调用模型、不伪造 verdict/分数。
 
 ### 环境变量 / 配置
 
 | 环境变量 | 说明 |
 |---|---|
 | `LLM_API_KEY` | OpenAI-compatible API key;只从环境变量读取,不写入文件/日志/错误信息 |
-| `LLM_API_BASE` | Chat Completions base(默认 `https://api.openai.com/v1`;实际请求 `{base}/chat/completions`) |
-| `LLM_CHEAP_MODEL` | 便宜模型名(默认 `gpt-4o-mini`;可被 `--config` 的 `llm_cheap_model` 覆盖) |
-| `LLM_STRONG_MODEL` | 强模型名(默认 `gpt-4o`;可被 `--config` 的 `llm_strong_model` 覆盖) |
+| `LLM_API_BASE` | Chat Completions base(默认 `https://api.openai.com/v1`) |
+| `LLM_CHEAP_MODEL` / `LLM_STRONG_MODEL` | 便宜/强模型名(默认 `gpt-4o-mini` / `gpt-4o`) |
 | `LLM_MAX_RETRIES` / `LLM_TIMEOUT` | 校验/调用失败重试次数(默认 1)与超时秒数(默认 30) |
 | `DAILY_NEW_FACES` / `DAILY_FAMILIAR` / `DAILY_EXPLORE` | daily 配额覆盖(默认 5 / 3 / 2) |
+| `ADOPTION_MIN_DEPENDENTS` / `ADOPTION_MIN_DOWNLOADS` | 生产采用门槛(默认 10 / 1000) |
+| `FLYWHEEL_WINDOW_DAYS` / `FLYWHEEL_PROMOTE_MIN_POSITIVE` / `FLYWHEEL_NEGATIVE_ELIMINATE` / `FLYWHEEL_IDLE_DAYS` | 飞轮规则覆盖 |
+| `CALIBRATION_MIN_SAMPLES` | 离线校准最少样本数(默认 8) |
+| `SCHEDULER_DAILY_TIME` / `SCHEDULER_WEEKLY_DAY` / `SCHEDULER_WEEKLY_TIME` / `SCHEDULER_LOG_PATH` | 调度配置(默认 `09:00` / `sun` / `10:00` / `logs/scheduler.log`) |
 
-- **无 key 行为**:没有 `LLM_API_KEY` 时 `llm_status=unavailable`,不调用任何模型、不伪造 verdict/分数;
-  熟悉项回退按 `trend_score` 排序,报告与输出明确标注 `LLM 未配置`。
-- **mock 模式**:`--offline` 固定使用确定性 `MockLLMProvider`;`--daily --llm-mock` 也可显式启用。
-  mock 输出在 `tech_stack`/`reason`/`unverified_flags`/报告 `llm_status=mock` 中明确标记,仅用于离线链路与测试,
-  **不代表真实 LLM 判断**。provider 网络路径测试用 mock `urlopen`,不发起真实调用。
-- **缓存**:`llm_cache` 表。key 含 `README SHA + 最新 commit SHA + release 数 + prompt 版本`
-  (另含 `full_name/stage/model`);相同 key 复用上次强模型结果(状态 `cached`,不再调用 provider);
-  任一要素变化即失效重判。`llm_judgments` 记录每 repo/日/阶段的 cheap/strong 状态、verdict、quality 与错误。
+- **mock 模式**:`--offline` / `--offline-m3` 使用确定性 `MockLLMProvider`;`--daily --llm-mock` 也可显式启用。
+  mock 输出在 `tech_stack`/`reason`/`unverified_flags`/报告 `llm_status=mock` 中明确标记,**不代表真实 LLM 判断**。
+- **缓存**:`llm_cache` 表。相同 key 复用强模型结果(状态 `cached`);任一要素变化即失效重判。
+
+## 反馈/标签采集(M3 ①)
+
+- 模块:`feedback.py`;复用现有 `labels` 表(`feedback` 列存信号)。信号严格限定 `up|down|star`;
+  日期 `YYYY-MM-DD`;`dwell_ms` 非负整数;`source` 非空且如实记录(如 `manual`、`offline_fixture`)。
+- CLI:
+  ```bash
+  python main.py --feedback go/agent-kit --signal up --dwell-ms 1500 --source manual --date 2026-12-21
+  python main.py --import-feedback logs/feedback.json --source offline_fixture --date 2026-12-21
+  python main.py --labels-list [--date 2026-12-21]
+  ```
+- 批量导入格式:
+  - JSON:数组 `[{"full_name","signal","date","dwell_ms","source"}]`,或 `{"items":[...]}` / `{"labels":[...]}`。
+  - CSV:表头 `full_name,signal,date,dwell_ms,source`(字段可选 `date/dwell_ms/source`,缺失用 `--date`/`--source`)。
+  - 逐条校验;非法行记入 errors 并返回 rc=2,合法行写入。
+- **去重策略(幂等)**:同 `(repo_id, date, signal, source)` 视为同一条反馈,重复写入/导入跳过并计入 `duplicates`
+  (保留首次 `dwell_ms`);不同信号/不同来源分别记录。不同日期不冲突。
+- **不伪造来源**:`source` 原样落库;offline fixture 全部写 `offline_fixture`,不会改写成 `manual`。
+- 保留现有 watchlist 最小管理;daily 的 picks/watchlist_events 口径不变。
+
+## 用户画像(profiles,M3 ②)
+
+- 模块:`profile.py`;持久化在 `profiles` 表 key=`user_profile`,完全可解释、可重建。
+- 推导规则(确定性,写入画像 `rules` 字段):
+  - 信号权重:`up=+1`,`star=+1`,`down=-1`;active watchlist 中项目语言各 `+0.5`。
+  - `language_weights` / `lang_bucket_weights`:按 repo 的 `lang` / 语言桶累加;`preferred_langs` /
+    `preferred_lang_buckets` 为权重 >0 的 Top3。
+  - `behavior`:up/down/star 计数、positive/negative、平均 dwell_ms、来源分布。
+  - `explore_budget`:基线默认 2(可配置);负向占比 >0.5 且样本 ≥4 → -1;正向 ≥5 且负向占比 ≤0.2 → +1;
+    叠加飞轮调整量 `explore_budget_adjustment`,并夹在 `[flywheel_explore_budget_min, flywheel_explore_budget_max]`(默认 [1,3])。
+  - `data_quality`:样本数、来源分布、是否含 fixture/mock 来源与说明;明确标注「不是真实大样本用户画像」。
+- 个性化边界:
+  - **只影响排序/推送**:daily `familiar` 按 `quality + profile_boost` 排序、`explore` 抽取按偏好优先(仅排序)、
+    探索配额取 `min(cfg.daily_explore, profile.explore_budget)`。
+  - **绝不参与 gate**:gate 仍只认 demand + 生产采用;画像不进入 `gate_detail`/路由,`daily` 报告
+    `personalization.gate_unchanged=true` 并记录每项 `profile_boost`。
+  - **画像为空时与 M2b 一致**:无 `user_profile` 时 boost=0、探索配额=cfg 配额、无排序变化。
+- CLI:`--profile-rebuild`(重建)、`--profile-show`(显示)、`--profile-set k=v ...`、`--profile-import PATH`。
+
+## 飞轮:晋升 / 降级 / 淘汰(M3 ③)
+
+- 模块:`flywheel.py`;规则默认值见 `config.py`,可 `--config` / 环境变量覆盖。
+- 默认规则(窗口 `flywheel_window_days=30`):
+  - **晋升**:窗口内 `up/star` 数 ≥ `flywheel_promote_min_positive`(默认 2)且 `down` < `flywheel_negative_eliminate`
+    (默认 2) → `watchlist.add(source=flywheel, note=flywheel:promote ...)`,写 `watchlist_events(added)`。
+  - **淘汰**:关注池 active 项目窗口内 `down` ≥ `flywheel_negative_eliminate`(默认 2) → 移出激活(保留行/历史/备注),
+    写 `watchlist_events(removed, detail=flywheel:eliminate ...)` 与 `flywheel_events(eliminate)`。
+  - **降级**:关注池 active 项目窗口内零互动且距最近互动(标签日期或加入日期)≥ `flywheel_idle_days`(默认 14 天)
+    → 移出激活并标注 `[flywheel demote ...]`,写 `flywheel_events(demote)`。
+  - **探索预算**:每次淘汰/降级下调 1,受 `[min,max]` 约束;记录在画像 `budget_history`。
+- 幂等与审计:重复运行不重复晋升/淘汰/写事件;watchlist 行不删除(active=0 + `removed_at` + note 标记);
+  事件表 `watchlist_events` / `flywheel_events` 保留完整历史;dry-run 不写任何表。
+- 触发:显式 `--flywheel` / `--flywheel-dry-run`;调度 daily 任务后触发飞轮,weekly 任务后触发飞轮(同批幂等防重)。
+- CLI 示例:
+  ```bash
+  python main.py --flywheel-dry-run --date 2026-12-21 --db data/trend_agent.db
+  python main.py --flywheel --date 2026-12-21 --db data/trend_agent.db
+  ```
+
+## 离线校准:权重 + few-shot(M3 ④)
+
+- 模块:`calibration.py`;写入 `profiles` 表 key=`calibration`(状态、版本、样本数、基线/校准权重、few-shot ids、时间、启用状态)。
+- **显式基线(始终保留)**:trend `growth 0.45 / adoption_growth 0.45 / community 0.10`;
+  quality `trend 0.30 / substance 0.30 / growth 0.20 / problem 0.10 / lifecycle 0.10`。
+- 样本足够条件:`labels` 总数 ≥ `calibration_min_samples`(默认 8)且正向 ≥2、负向 ≥1。
+  - 不足/无标签 → `status=pending`,`calibrated=None`,`few_shot=[]`,保持 v5 基线,`--calibrate-enable` 返回 rc=2。
+  - 足够 → `status=ready`,产出可解释校准权重:
+    `raw = baseline + 0.05 * (维度区分度 - 均值)`(区分度=正负样本均值差/5),单维下限 0.05 后归一化;
+    trend 权重基于 `scores` 组件,quality 权重基于 `llm_judgments` 强模型 rubric 分数;某类样本缺失则该组保留基线。
+  - few-shot 仅取已标注正向样本(最近优先、同 repo 去重,最多 `calibration_fewshot_max=3`),记录 `label_id`/`source`;
+    若参考强判来自 mock/fixture 会在示例中标记 `mock参考,非真实LLM`。
+- **默认不启用**:`--calibrate` 产出 ready 但 `enabled=False`;必须 `--calibrate-enable` 才生效;`--calibrate-disable` 回退基线。
+  重新校准若版本变化会自动回到未启用(需再次显式启用)。
+- 启用后:
+  - 强模型 prompt 使用校准 quality 权重公式,并在独立示例区
+    `【示例(来自已标注反馈; 独立示例区,仅作标定参考,不是当前评估对象)】` 注入 few-shot;
+  - `prompt_version = v5-rubric-1+cal.<version>`,缓存 key 额外包含 `calibration_version`,
+    旧 prompt 缓存不会冒充新结果;回退基线可复用旧基线缓存;
+  - 校验 `quality_score` 使用校准权重;
+  - `scoring.trend_score(..., weights=...)` 在明确启用时使用校准 trend 权重;
+  - daily/离线报告同时给出 `baseline_version` 与 `active_version`(基线/校准权重都列出),避免小样本过拟合当默认。
+
+## 调度(①,M3 ⑤)
+
+- 模块:`scheduler.py`(独立 CLI,也可用 `main.py --scheduler-*` 等价入口)。
+- 默认:每日任务 `scheduler_daily_time=09:00`;每周日任务 `scheduler_weekly_day=sun` + `scheduler_weekly_time=10:00`
+  (本地时间,可用 `--config` / 环境变量覆盖)。
+- 任务内容:
+  - `daily`(每日):按模式执行每日抓取/评分与 daily 报告;随后触发 `flywheel`。
+    - `cfg.offline`(或 `scheduler.py --offline`):明确标记的 offline fixture + mock LLM 全链路(需文件 DB);
+    - 有 `GH_TOKEN`:真实抓取路径;
+    - 无 `GH_TOKEN`:优雅降级为 `degraded_no_token`(不联网/不伪造;仅基于 DB 已有 scores 生成 daily)或
+      `degraded_no_token_no_data`(当日无数据则不写 daily);无 `LLM_API_KEY` 时由 daily 记 `llm_status=unavailable`。
+  - `weekly`(每周日):生成 weekly 周报;随后触发 `flywheel` + `calibrate`(校准不自动启用)。
+- 幂等/防重:状态存 `profiles` 表 `scheduler:last_daily`(date)/`scheduler:last_weekly`(week);
+  同日/同周重复调用直接 `skipped(already_ran:...)`;同批 daily+weekly 同时到期时飞轮只执行一次。
+- 日志与审计:每次任务写 `runs` 表(`mode=scheduler:<task>`,status, summary)与 `logs/scheduler.log`。
+- 用法:
+  ```bash
+  # 查看状态/是否 due
+  python scheduler.py --status --db data/trend_agent.db
+  # 一次性:仅执行到期任务(供任务计划程序调用)
+  python scheduler.py --run-due --db data/trend_agent.db
+  # 一次性:立即执行(忽略 due;--task 可限定 daily/weekly/flywheel/calibrate)
+  python scheduler.py --run-now --task flywheel --task calibrate --db data/trend_agent.db
+  # 假时钟(测试/补跑)
+  python scheduler.py --run-due --now 2026-12-21T09:05:00 --db logs/test.db
+  # 轮询模式(真实运行;离线测试不等待)
+  python scheduler.py --loop --interval 60 --db data/trend_agent.db
+  ```
+
+### Windows 任务计划程序(手动注册,不自动执行)
+
+仓库提供示例脚本 `windows_scheduler_register.ps1`(**不会自动运行**,是否注册由用户决定):
+
+```powershell
+# 先 DryRun 查看将执行的 schtasks 命令(不创建任务)
+powershell -ExecutionPolicy Bypass -File .\windows_scheduler_register.ps1 -DryRun
+# 确认后手动注册(创建 TrendAgent-Daily / TrendAgent-Weekly 两个任务,均调用 scheduler.py --run-due)
+powershell -ExecutionPolicy Bypass -File .\windows_scheduler_register.ps1
+```
+
+等价的复制命令(按需修改路径/时间):
+
+```bat
+schtasks /Create /F /SC DAILY /ST 09:00 /TN "TrendAgent-Daily" ^
+  /TR "cmd /c cd /d C:\Users\32787\github-trend-agent && python scheduler.py --run-due >> logs\scheduler_task.log 2>&1"
+schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
+  /TR "cmd /c cd /d C:\Users\32787\github-trend-agent && python scheduler.py --run-due >> logs\scheduler_task.log 2>&1"
+```
+
+- 删除任务:`schtasks /Delete /TN "TrendAgent-Daily" /F`、`schtasks /Delete /TN "TrendAgent-Weekly" /F`。
+- 未配置 `GH_TOKEN` / `LLM_API_KEY` 时调度路径会优雅降级并如实记录到 `runs` 与日志,不会伪造数据。
 
 ## daily(v5 四栏)与 weekly
 
 - **daily**:`daily_report.py`。四栏:新面孔(`unknown`,主角,默认 5)、熟悉项(`pass`,配角,默认 3,
-  按 LLM 强模型 `quality_score`/verdict 排序;LLM 不可用时回退 `trend_score`)、探索(`fail`/探索池,默认 2)、
-  关注池变化(`added/removed/changed`)。候选不足时取现有并在报告/输出标注 `shortfall`。
-  - 只消费 DB 中已有 `scores` / `repos.gate_result` / LLM 结果;**forks/stars 不作为 gate 输入**。
-  - 落库:`picks`(channel=`unknown|pass|explore`,含 date/reason/verdict)、`daily_reports`。
-  - 报告文件:`<report-dir>/daily-<date>.md` 与 `.json`。
-  - 同日重复运行幂等:复用已有 `daily_reports`,不重复选择/写 picks/抽取探索池。
-- **weekly**:`weekly.py`。基于 DB `snapshots/scores/picks` 周维度汇总;输出**完整 top10**(v5 要求)、
-  确定性主题(语言桶/语言/topics 频次;LLM 主题摘要可选,缺失/异常时回退)、动量
-  (本周最新快照 stars − 上周快照 stars,`source=snapshot`;缺上周快照时标注 `source=proxy`,
-  `proxy_trend_score`,不伪装真实差值)。
-  - 落库:`weekly_reports`;报告文件:`<report-dir>/weekly-<YYYY-Www>.md` 与 `.json`;同周重跑幂等复用。
-- **探索池**:`explore.py` + `explore_pool`/`explore_state` 表。只收纳 `gate=fail` 或显式 seed 的候选;
-  每日抽取 1–2 条,周期内轮转不重复,耗尽后自动进入下一周期;重复注入幂等;支持显式 seed/重排与确定性随机;
-  抽取时排除当日 `gate=pass` 项目,不与熟悉项混用。
-- **最小关注池**:`watchlist.py` + `watchlist`/`watchlist_events`/`watchlist_snapshots` 表。
-  提供 add/remove/list 与 CLI;daily 展示当日 `added/removed/changed`(与上一日快照比较 stars/gate/trend_score)。
-  **本轮不做完整画像/飞轮/自动晋升淘汰/正式调度(留给 M3)**;不把 fixture/mock 当真实用户反馈
-  (offline fixture 来源如实标 `offline_fixture` 且注明非真实用户反馈)。
+  按 LLM 强模型 `quality_score`/verdict 排序,画像存在时叠加少量 `profile_boost`;LLM 不可用时回退 `trend_score`)、
+  探索(`fail`/探索池,默认 2,配额受画像探索预算上限约束)、关注池变化(`added/removed/changed`)。
+  候选不足时标注 `shortfall`;报告文件 `daily-<date>.md/.json`;同日幂等复用。
+  - 只消费 DB 中已有 `scores` / `repos.gate_result` / LLM 结果;forks/stars 不作为 gate 输入。
+  - 落库:`picks`(channel=`unknown|pass|explore`)、`daily_reports`。
+- **weekly**:`weekly.py`。完整 top10 + 确定性主题 + 动量(真实快照差值 `snapshot`,缺上周快照标 `proxy`);
+  落库 `weekly_reports`,文件 `weekly-<YYYY-Www>.md/.json`,同周幂等复用。
+- **探索池**:`explore.py`。只收纳 `fail`/显式 seed;轮转不重复,耗尽进入下一周期;重复注入幂等;
+  画像存在时 `draw(..., pref_fn=...)` 仅按偏好排序优先抽取,不改变轮转/耗尽语义。
+- **关注池**:`watchlist.py` + `watchlist_events`/`watchlist_snapshots`;daily 展示当日变化。
+
+## M3 配置默认值(`config.py`,可 `--config` JSON / 环境变量覆盖)
+
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| `explore_budget_default` | 2 | 画像探索预算基线 |
+| `flywheel_window_days` | 30 | 飞轮反馈统计窗口(天) |
+| `flywheel_promote_min_positive` | 2 | 晋升所需窗口内 up/star 数 |
+| `flywheel_negative_eliminate` | 2 | 淘汰所需窗口内 down 数 |
+| `flywheel_idle_days` | 14 | 零互动降级天数阈值 |
+| `flywheel_explore_budget_min` / `max` | 1 / 3 | 探索预算下限/上限 |
+| `calibration_min_samples` | 8 | 离线校准最少样本数 |
+| `calibration_fewshot_max` | 3 | few-shot 示例上限 |
+| `scheduler_daily_time` | `09:00` | 每日任务时间(HH:MM) |
+| `scheduler_weekly_day` / `scheduler_weekly_time` | `sun` / `10:00` | 每周任务星期/时间 |
+| `scheduler_log_path` | `logs/scheduler.log` | 调度日志 |
+| `scheduler_poll_seconds` | 60 | `--loop` 轮询间隔 |
 
 ## 模块
 
-- `storage.py`:SQLite schema v2(`repos/snapshots/scores/picks/labels/market_signal_table/profiles/runs` +
-  `llm_cache/llm_judgments/explore_pool/explore_state/watchlist/watchlist_events/watchlist_snapshots/daily_reports/weekly_reports`),
-  幂等迁移,参数化 SQL。
-- `buckets.py`:7 语言桶 × 4 年龄桶 = 28 桶。
-- `tiers.py`:T0 查询集合/预算/桶配额选择;Tier1 GraphQL 批量 + REST 回退。
-- `tier2.py` + `adapters.py`:contributors/commits/issues/releases/README;dependents 适配器(libraries.io 仅在 `LIBRARIES_IO_API_KEY` 存在时启用)。
-- `metrics.py` + `scoring.py`:v30/a/pulse 与 v5 完整 `trend_score`。
-- `gate.py`:纯 demand 路由 + 生产采用(adoption)分支。
-- `anchors.py`:市场信号 DB 引导与锚定源适配器接口(默认不启用任何外部源)。
-- `llm.py`:两级 LLM 评判、prompt、严格校验、provider(OpenAI-compatible / mock / unavailable)、DB 缓存。
+- `storage.py`:SQLite schema v3(`repos/snapshots/scores/picks/labels/market_signal_table/profiles/runs` +
+  `llm_cache/llm_judgments/explore_pool/explore_state/watchlist/watchlist_events/watchlist_snapshots/daily_reports/weekly_reports` +
+  `flywheel_events`),幂等迁移,参数化 SQL。
+- `buckets.py` / `tiers.py` / `tier2.py` / `adapters.py` / `metrics.py` / `scoring.py` / `gate.py` / `anchors.py`。
+- `llm.py`:两级 LLM 评判、prompt(基线/校准权重 + few-shot 示例区)、严格校验、provider、DB 缓存。
 - `explore.py` / `watchlist.py`:探索池轮转与最小关注池。
-- `daily_report.py` / `weekly.py`:daily 四栏与 weekly 周报(报告文件 + DB 持久化)。
-- `offline.py` + `offline_fixtures.py`:离线端到端 fixture(含 mock LLM、daily、weekly)。
+- `daily_report.py` / `weekly.py`:daily 四栏与 weekly 周报。
+- `feedback.py`:反馈/标签采集与批量导入(JSON/CSV)、校验、去重。
+- `profile.py`:可解释用户画像推导/持久化与排序 boost。
+- `flywheel.py`:晋升/降级/淘汰 + 探索预算调整 + 审计事件 + dry-run。
+- `calibration.py`:离线校准权重/few-shot、启用/回退、缓存版本。
+- `scheduler.py`:每日/每周调度、due/幂等/日志/降级、`--run-now`/`--run-due`/`--loop`。
+- `windows_scheduler_register.ps1`:Windows 任务计划程序示例注册脚本(需手动运行,不自动注册)。
+- `offline.py` + `offline_fixtures.py`:离线端到端(`--offline`)与 M3 最终离线闭环(`--offline-m3`)。
 - `main.py`:CLI 编排与旧 API 兼容包装。
 
 ## gate 与 adoption 口径
 
-- `gate` 只用 demand + 生产采用,**forks/stars 是热度,绝不参与路由**(输出 `·forks>=5` 仅展示)。
-- demand:`market_signal_table` 语言级 `level`(按 GitHub `language` 原样匹配,不与语言桶合并)。`rising/neutral`→`pass`;`declining` 无采用→`fail`;栈缺失或 `updated_at` 过期(>30d)→`unknown`。
-- adoption:`dependents ≥ adoption_min_dependents` 或 `downloads ≥ adoption_min_downloads` → `pass`(含 `declining + adoption`)。阈值可来自环境变量 `ADOPTION_MIN_DEPENDENTS` / `ADOPTION_MIN_DOWNLOADS` 或 `--config` JSON;**默认值 10 / 1000 为保守占位,尚未用真实数据校准(待校准)**。
+- `gate` 只用 demand + 生产采用,**forks/stars 是热度,绝不参与路由**(输出 `·forks>=5` 仅展示);
+  **画像/校准/飞轮也绝不参与 gate**。
+- demand:`market_signal_table` 语言级 `level`(按 GitHub `language` 原样匹配)。`rising/neutral`→`pass`;
+  `declining` 无采用→`fail`;栈缺失或 `updated_at` 过期(>30d)→`unknown`。
+- adoption:`dependents ≥ adoption_min_dependents` 或 `downloads ≥ adoption_min_downloads` → `pass`。
+  默认 10 / 1000 为保守占位,尚未用真实数据校准。
 - 缺失数据为 `None`(不伪造 0),`None` 不满足 adoption 门槛。
 
-## trend_score 缺失/边界口径(已写入 REPORT #4)
+## trend_score 缺失/边界口径
 
-- `growth`:有 30d 快照时 `0.6·pct(v30)+0.4·pct(a)`;`a` 缺失时仅用 `pct(v30)`。无 30d 快照时用「星/龄」冷启动代理,`is_proxy=True` 并在输出标记 `·proxy(星/龄)`,不伪装成真增速。
-- `adoption_growth`:桶内分位数(`dependents_growth_rate`);缺失回落 `download_growth_rate`;再缺回落固定 **0.3**。
-- `community`:`0.4·pct(unique_contributors)+0.4·pct(issue_close_rate)+0.2·(1−min(hours/168,1))`;子项缺失按 0.0 保守贡献;响应时长当前用 issue 关闭时长中位数近似。
-- `pulse`:缺失不惩罚;`pulse>0.5→×0.7`,`pulse>0.7→×0.5`(严格大于,边界 0.5/0.7 不额外惩罚)。
-- 分位数只在桶内计算;桶内样本 `n=1` 时取保守中性 `0.5`;真实历史组与代理组分开计算分位数。
+- `growth`:有 30d 快照时 `0.6·pct(v30)+0.4·pct(a)`;无 30d 快照用「星/龄」冷启动代理,`is_proxy=True`。
+- `adoption_growth`:缺失回落 `download_growth_rate`;再缺固定 0.3。
+- `community`:子项缺失按 0.0 保守贡献;响应时长归一化 `min(hours/168,1)`。
+- `pulse`:缺失不惩罚;`pulse>0.5→×0.7`,`pulse>0.7→×0.5`(严格大于)。
+- 分位数只在 7×4 桶内计算;桶内 `n=1` 取 0.5;真实历史组与代理组分开计算。
+- 基线权重 `0.45/0.45/0.10`;校准权重仅在 `--calibrate-enable` 后使用,且报告同时列出基线/校准。
 
-## 桶与窗口
+## 离线闭环 `--offline-m3`
 
-- 7 语言桶:JS/TS · Rust · Go · Python/ML · JVM · C/C++/系统 · 其他;4 年龄桶:0–30d · 30–90d · 90–180d · ≥180d。
-- 默认 `created:>=90d` 窗口下真实样本只可能落入 `0-30d`/`30-90d`;`90-180d` 需 `--window-days >90`,`>=180d` 需 `>180`,否则只是空桶(不伪造样本)。
-- top 候选选择保证每个语言桶 ≥2(样本不足时取现有样本并打印缺口);查询集合 9 条覆盖 7 桶,受未认证 Search 10/min 预算约束(预检剩余额度不足时跳过超额查询)。
+`python main.py --offline-m3 --db logs/offline_m3.db --report-dir logs/reports_m3` 验证:
+fixture → 评分 → mock LLM → day0 daily/weekly → 反馈 fixture(`source=offline_fixture`,13 条)
+→ 画像 → 飞轮(3 晋升 + 1 淘汰 + 探索预算 2→1) → 校准(ready,显式启用) → day1 下一轮
+(校准权重 + few-shot prompt + 新缓存版本 + 画像 boost/探索配额 1)。
+产出 `logs/reports_m3/m3-offline-summary.json`,含 `markers` 明确标记 `data_source/feedback_source=offline_fixture`、
+`llm=mock`、`real_external_calls=0`。
 
-## 本轮明确不做(留给 M3)
+## 边界与未验证项
 
-完整用户画像、飞轮晋升/淘汰、LLM 离线校准权重、正式定时调度(scheduler);schema 已为 `profiles/labels/watchlist` 预留接口。
-真实 LLM 外部调用本轮未验证(无 key),只实现了 provider 与 mock/降级路径。
+- 真实 `GH_TOKEN` / GraphQL 抓取、真实 `LLM_API_KEY` 调用、真实 JD/adoption 数据源、真实用户反馈与人工复核
+  **均未在本轮验证**(无凭据);只实现代码、mock/离线验证与文档。
+- 画像/校准基于本地少量 labels(离线闭环为 fixture),**不是真实大样本画像**,校准权重可能过拟合,默认不启用。
+- 调度器不自动注册系统任务;Windows 脚本与命令需用户手动执行。

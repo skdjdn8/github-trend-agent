@@ -377,3 +377,111 @@ M2b 落库: llm_cache=24 llm_judgments=24 explore_pool=1 watchlist=1 daily_repor
 1. 配置真实 `LLM_API_KEY` 后跑一次真实 LLM 两级评判,记录真实 verdict/quality 分布、成本与失败率,再校准 prompt/缓存策略。
 2. 实现用户画像/👍👎 标签采集、飞轮晋升/淘汰、离线校准与正式调度;将最小关注池接入真实反馈来源。
 3. 在真实数据可用后补齐 weekly 动量/主题的真实样本验证,以及 daily 配额与探索预算校准。
+
+---
+
+# GitHub 趋势 Agent — 迭代报告 #6(M3:反馈/画像/飞轮 + 离线校准 + 调度 + 最终集成)
+
+## 一、好的点
+
+1. **反馈/标签采集可审计、来源诚实。** `feedback.py` 复用 `labels` 表,CLI 支持 `--feedback NAME --signal up|down|star [--dwell-ms] [--source] [--date]`、`--import-feedback`(JSON/CSV)、`--labels-list`;严格校验信号/日期/dwell/source;去重键 `(repo_id, date, signal, source)`,重复导入幂等并计数;source 原样记录(offline fixture 全部 `offline_fixture`),不伪装真实用户反馈。
+2. **用户画像可解释且不越界。** `profile.py` 从 labels/watchlist 推导语言/语言桶权重、preferred、行为统计、探索预算、数据质量说明并持久化 `profiles.user_profile`;提供 `--profile-show/--profile-rebuild/--profile-set/--profile-import`。画像只影响 daily familiar/explore 排序(少量 boost)与探索配额上限,**gate 路由完全不读画像**;画像为空时与 M2b 行为一致;明确标注非真实大样本画像。
+3. **飞轮闭环可配置、幂等、不静默删数据。** `flywheel.py` 默认:窗口 30d、正向 ≥2 晋升、负向 ≥2 淘汰、零互动 ≥14d 降级、探索预算 [1,3] 每次下调 1;重复运行不重复动作/事件;watchlist 行保留(active=0 + removed_at + note 标记),`watchlist_events` + 新表 `flywheel_events` 完整审计;`--flywheel-dry-run` 只输出摘要不写库;daily/weekly 调度任务后自动触发飞轮(同批幂等)。
+4. **离线校准保留显式基线、默认不启用、防过拟合。** `calibration.py` 始终保存 v5 基线(trend 0.45/0.45/0.10;quality 0.30/0.30/0.20/0.10/0.10);样本不足/无标签 → `pending` + `calibrated=None` + 禁止启用;样本足够 → 小幅可解释偏移(α=0.05、单维下限 0.05、归一化)+ few-shot(仅已标注正向样本,记录 source,fixture/mock 参考显式标记);`--calibrate-enable/--calibrate-disable` 显式启停;报告同时列 baseline 与 calibrated 版本/权重。
+5. **校准版本进入 prompt 与缓存 key。** 启用后强模型 prompt 注入独立示例区与校准权重公式,`prompt_version=v5-rubric-1+cal.<version>`,缓存 key 额外含 `calibration_version`;旧基线缓存不会冒充新 prompt 结果,回退基线可复用旧基线缓存;校验 `quality_score` 使用校准权重;`scoring.trend_score(weights=...)` 仅在启用时使用校准 trend 权重。mock provider 解析 prompt 权重公式以保持校准后校验一致。
+6. **调度具备 due/幂等/日志/降级。** `scheduler.py` 支持每日 + 每周日任务、可配置时间/星期、假时钟 `--now`、`--status`/`--run-due`/`--run-now`/`--loop`;状态存 `profiles`(last_daily/last_weekly)防重,任务写 `runs` 与 `logs/scheduler.log`;无 `GH_TOKEN` 时明确 `degraded_no_token`/`degraded_no_token_no_data`(不联网不伪造,无数据不写 daily),无 `LLM_API_KEY` 时由 daily 记 `unavailable`;offline 调度模式明确标记 fixture+mock;提供 Windows 任务计划程序示例脚本与可复制 `schtasks` 命令,**不自动注册**。
+7. **M3 最终离线闭环可复现。** `--offline-m3`(需文件 DB)完整跑通:fixture → 评分 → mock LLM → day0 daily/weekly → 反馈 fixture(13 条,source=offline_fixture) → 画像 → 飞轮(3 晋升 + 1 淘汰 + 探索预算 2→1) → 校准(ready + 显式启用) → day1 下一轮(校准权重、few-shot prompt、新缓存版本、画像 boost、探索配额 1);产出 `m3-offline-summary.json` 并明确标记 `data_source/feedback_source=offline_fixture`、`llm=mock`、`real_external_calls=0`。原 `--offline` M2b 语义保持不变。
+8. **测试与文档。** 保留原 150 条测试;新增 37 条(反馈/画像 10、飞轮 7、校准 8、调度 9、M3 离线闭环 3),全部纯 mock/临时 DB/假时钟、不联网;README 与 REPORT 同步更新;按阶段 5 个 commit 落盘。
+
+## 二、问题与取舍
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 反馈去重键 | `(repo_id, date, signal, source)`;保留首次 dwell_ms | 重复导入/重复点击幂等,同时允许同日不同信号/不同来源并存审计 |
+| 画像 boost 幅度 | 语言 ±1.2、语言桶 ±0.6(quality 0-100 标度) | 少量 boost 只用于排序,不压过 LLM 质量主序;绝不进 gate |
+| 探索配额与画像 | `min(cfg.daily_explore, profile.explore_budget)` | 飞轮淘汰可下调预算;不会因画像把配额抬高超过 CLI 配置;空画像与 M2b 一致 |
+| 飞轮淘汰/降级 | watchlist `active=0` + 保留行/备注/事件,不物理删除 | 满足「不静默删数据」;daily 仍按 removed 事件展示 |
+| 飞轮预算调整 | 每次淘汰/降级 -1,夹在 [min,max] | 明确默认值 [1,3];避免无界收缩 |
+| 校准启用策略 | 计算 ready 但默认 disabled;版本变化自动回未启用 | 避免少量反馈过拟合直接成为默认;必须显式启用 |
+| 校准权重偏移 | α=0.05、单维下限 0.05、归一化、4 位小数精确展示 | 保守小幅偏移;prompt 公式与校验使用同一精度,避免舍入导致校验失败 |
+| 校准 few-shot 参考 | 取强判结果但检测并标记 mock/fixture | 只用已标注样本;若参考来自 mock 必须显式标注,不冒充真实 LLM |
+| 缓存失效 | prompt_version 带 `+cal.<version>` + key 含 calibration_version | 旧 prompt 结果不会冒充新 prompt;回退基线仍命中旧基线缓存 |
+| 调度无 token | 不联网、不伪造;有 DB 数据则生成 daily,无数据则不写空报告 | 避免空报告阻塞当日后续真实运行;状态如实记录 degraded |
+| 调度 offline 模式 | 需文件 DB;`:memory:` 记 `degraded_offline_memory_db` | offline.run_offline 内部独立连接,内存库无法跨阶段复用 |
+| 调度状态存储 | `profiles` 表 `scheduler:last_daily/last_weekly` | 复用现有 schema,无需额外迁移;与 daily/weekly 幂等一致 |
+| M3 离线闭环与旧 offline | 新增 `--offline-m3`,不改 `--offline` 输出/计数 | 保留现有 150 条测试与 M2b 语义 |
+
+### 仍未验证 / 阻塞 / 风险(如实标明)
+
+1. **真实 GH token / GraphQL 未验证**:无 `GH_TOKEN`,真实 T0/Tier1 GraphQL/Tier2 网络路径未跑;调度器有 token 分支仅通过 mock `main._run_real` 验证调用接线,真实限流/响应/分页行为未知。
+2. **真实 LLM key 未验证**:无 `LLM_API_KEY`,未调用任何真实 LLM;校准后的 prompt(权重公式 + few-shot 示例区)与真实模型输出稳定性/成本/校验失败率未验证;离线闭环与测试中的 verdict/quality 全部来自确定性 mock(报告/示例均标 mock)。
+3. **真实 JD / adoption 数据源缺失**:market_signal 仍为 7 条手写 seed;dependents/downloads 仍为 fixture 或未配置适配器;adoption 门槛(10/1000)未用真实分布校准;gate 上限未改变。
+4. **真实用户反馈与人工复核缺失**:labels 全部来自 manual CLI 测试或 `offline_fixture`(明确标记);没有真实用户 👍👎/star/dwell 样本,画像与校准权重不代表真实大样本,可能过拟合;周报批量人工复核流程仍未接入。
+5. **调度未在系统级验证**:Windows 任务计划脚本仅提供文本与 DryRun 设计,未实际注册/触发系统任务;`--loop` 未做长时间真实等待测试(测试仅用假时钟/单次迭代)。
+6. **既有风险仍在**:weekly 主题为确定性频次规则、动量依赖快照、Tier2 响应时长近似、分位数小样本口径等(见 REPORT #4/#5)。
+
+## 三、验收证据
+
+### 3.1 测试
+
+```text
+python -m unittest
+Ran 187 tests in 43.611s
+OK
+```
+
+- 原 150 条测试保留并全部通过;新增 37 条:
+  - `test_feedback_profile.py`(10):反馈校验/去重/JSON+CSV 导入/source 诚实/CLI、画像推导/预算规则/空画像 M2b 行为/boost 重排但不改 gate/探索配额与偏好排序/CLI。
+  - `test_flywheel.py`(7):晋升门槛+事件+幂等、负反馈淘汰保留历史+预算下调、零互动降级、窗口/自定义阈值、dry-run 不写库、预算上下限、CLI+daily 变化口径。
+  - `test_calibration.py`(8):无标签 pending、样本不足 pending、足够 ready 权重/基线/few-shot、启用/回退/重校准、few-shot prompt 注入+缓存失效+基线缓存复用、校准权重校验、scoring 校准权重、CLI 流程。
+  - `test_scheduler.py`(9):due 判断(每日/周日/自定义)、无 token 降级+防重、无数据不伪造、周日 weekly+flywheel+calibrate、token 路径 mock、offline runner 接线与内存库降级、run-now 子集+loop 单次、CLI/main flags、配置校验。
+  - `test_m3_offline.py`(3):完整闭环与标记/DB 状态、重跑幂等、`:memory:` 拒绝。
+- 全部纯 mock、不联网、只用临时 DB 与假时钟。
+
+### 3.2 M3 离线闭环输出摘要(`python main.py --offline-m3 --db <tmp>/m3.db --report-dir <tmp>/reports`)
+
+```text
+[闭环 2/6] 反馈导入(offline_fixture, 非真实用户反馈): total=13 inserted=13 duplicates=0 invalid=0
+  labels 汇总: total=13 signals={'up':5,'down':4,'star':4} sources={'offline_fixture':13} positive=9 negative=4
+[闭环 3/6] 画像: preferred_langs=['C++','Go','Python'] explore_budget=2 (base=2 adj=0) contains_fixture=True
+[闭环 4/6] 飞轮 dry-run: counts={'promote':3,'demote':0,'eliminate':1,...} budget={'before':2,'delta':-1,'after':1}
+  飞轮 applied: promote go/agent-kit, ml/py-agent, sys/cpp-db; eliminate legacy/php-cms(negative=2>=2)
+  关注池 active=['go/agent-kit','ml/py-agent','sys/cpp-db'] (legacy/php-cms 保留历史行 active=0)
+[闭环 5/6] 校准: status=ready samples=13 positive=9 negative=4 version=cal-f520d043 enabled_before=False
+  baseline:   trend_weights={"growth":0.45,"adoption_growth":0.45,"community":0.1}
+              quality_weights={"trend":0.3,"substance":0.3,"growth":0.2,"problem":0.1,"lifecycle":0.1}
+  calibrated: trend_weights={"growth":0.4501,"adoption_growth":0.4497,"community":0.1002}
+              quality_weights={"trend":0.2998,"substance":0.2798,"growth":0.192,"problem":0.1076,"lifecycle":0.1208}
+              few_shot_ids=[8,7,6]
+  显式启用校准: enabled=True version=cal-f520d043 prompt_version=v5-rubric-1+cal.cal-f520d043
+[闭环 6/6] 下一轮 2026-12-22: trend_score weights_version=cal-f520d043 enabled=True
+  Daily LLM 状态: mock;校准 enabled=True active_version=cal-f520d043 baseline_version=v5-baseline
+  配额 explore=1(画像预算下调);统计 unknown=2 pass=12 fail=1(gate 不受画像/校准影响)
+  Weekly 2026-W52 幂等复用
+M3 离线闭环摘要: labels=13 flywheel={'promote':3,'demote':0,'eliminate':1,...}
+   watchlist_active=['go/agent-kit','ml/py-agent','sys/cpp-db'] budget=2→1
+校准: status=ready version=cal-f520d043 enabled=True prompt_version=v5-rubric-1+cal.cal-f520d043
+llm_cache: day0=24 → day1=48 (delta=24,校准版 prompt 缓存独立)
+标记: {"data_source":"offline_fixture","feedback_source":"offline_fixture","llm":"mock","real_external_calls":0,"note":"...非真实数据/非真实反馈/非真实 LLM..."}
+M3 闭环摘要文件: <report-dir>/m3-offline-summary.json
+```
+
+- 摘要文件字段:`markers`(mock/fixture/real_external_calls=0)、`feedback`、`profile`、`flywheel`、`calibration`(基线/校准/启用/版本/prompt_version/few-shot)、`next_round`(daily 校准启用/画像生效/探索配额 1)、`counts`、`report_files`。
+- 幂等实证:重跑 `--offline-m3` 输出「幂等: 同日报告已存在」「inserted=0 duplicates=13」,labels=13、watchlist=4、flywheel_events=4、daily_reports=2、weekly_reports=1 均不重复增长。
+- gate 正交实证:day0/day1 daily `stats` 均为 unknown=2/pass=12/fail=1;画像/校准仅改排序、配额与权重版本。
+
+### 3.3 阶段 commits
+
+1. `feat(m3-p1)`: feedback/labels 采集 + 可解释画像 + daily 排序 boost(不触碰 gate)。
+2. `feat(m3-p2)`: 飞轮晋升/降级/淘汰 + 探索预算边界 + 审计事件 + dry-run。
+3. `feat(m3-p3)`: 离线校准(基线/校准权重、few-shot 注入、校准版本缓存失效)。
+4. `feat(m3-p4)`: scheduler(每日/每周日 due/幂等/日志/降级)+ Windows 任务计划脚本。
+5. `feat(m3-p5)`: `--offline-m3` 最终离线闭环 + README/REPORT 迭代 #6 + 最终测试。
+
+### 3.4 仍需用户提供凭据/数据后验证
+
+1. 真实 `GH_TOKEN`:跑真实 T0/Tier1 GraphQL/Tier2 与调度 token 路径,记录限流/分页/失败率。
+2. 真实 `LLM_API_KEY`:跑真实两级评判与启用校准后的 few-shot prompt,记录 verdict/quality 分布、成本、校验失败率。
+3. 真实 JD 提及/生产采用(dependents/downloads)数据源:替换手写 seed 与 fixture,再校准 gate adoption 门槛。
+4. 真实用户反馈(👍👎/star/dwell)与人工周报复核:替换 `offline_fixture` labels,再评估画像与校准是否有效、是否过拟合。
+5. Windows 任务计划程序注册与长期 `--loop` 运行:由用户按 README/脚本手动执行并观察日志。
