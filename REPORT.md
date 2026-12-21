@@ -145,3 +145,60 @@
 4. **修桶边界**:与 v5 对齐年龄窗口(明确是 ≤90d 还是覆盖 90-180/≥180),避免 90-180d/≥180d 桶空置或 `pct` 退化。
 5. **扩锚定源与语言键**:补齐 JS/C 等语言级信号,接真实 JD/采用源;实现每语言桶 ≥2 的 top30 配额。
 6. **提升额度**:提供只读 token 走环境变量(不进文件/聊天),同时缓解 search 10/min 与 core 60/hr 限制。
+
+---
+
+# GitHub 趋势 Agent — 迭代报告 #3
+
+- 日期:2026-12-21
+- 本轮目标:用当前代码(客户端过滤 + 逐查询 `total_count`)执行真实 GitHub 诊断,拿到真实 unknown/pass/fail 分布
+- 环境:匿名访问(`GH_TOKEN` 未设置,无 token 写入聊天或文件)
+
+---
+
+## 一、好的点
+
+1. **修复后的 T0 查询真实有效。** 三条查询均返回非零 `total_count`,上一轮「0 候选」问题确认由旧搜索限定符导致,已消除。
+2. **真实链路跑通 T0 → Tier1 → trend_score → gate → 每日输出。** 20 次 Tier1 元数据请求全部成功,未触发限流、无 skip、无异常,退出码 0。
+3. **首次拿到真实分布:unknown 冒头。** `unknown=5 pass=15 fail=0`,主角栏出现 5 个无就业信号栈的新项目,验证了 MVP 的核心问题。
+
+---
+
+## 二、真实运行记录
+
+- **限流预检**(匿名,HTTP 200):
+  - `search`: 10/10 remaining,reset `1797852602`
+  - `core`: 58/60 remaining,reset `1797853602`
+  - `auth=anonymous`
+- **运行命令**:
+  ```bash
+  python main.py --top-n 20
+  ```
+- **日志位置**:`logs/real_run_iter2_diag_2026-12-21.log`(已在 `.gitignore`,未提交)
+- **T0 逐查询结果**:
+
+| 查询 | total_count | 返回条数(got) |
+|---|---|---|
+| `created:>=2026-09-22 pushed:>=2026-12-14 stars:>=200` | 3470 | 30 |
+| `created:>=2026-09-22 pushed:>=2026-12-14 stars:>=200 language:Rust` | 815 | 30 |
+| `created:>=2026-09-22 pushed:>=2026-12-14 stars:>=200 language:TypeScript` | 372 | 30 |
+
+- **T0 候选**:3 条查询共 90 条原始结果,经去重与客户端 fork/awesome/interview 过滤后 **75 个候选**;按 `--top-n 20` 取前 20 个进入 Tier1。
+- **gate 分布**:`unknown=5 pass=15 fail=0`
+  - unknown(主角,5):JavaScript×2、Dart、Kotlin、C#——均为 seed 中无语言级键的栈(符合 B7 预期:栈缺失→unknown)。
+  - pass(配角,15):含 Rust、Python、C++ 等 seed 中有 `rising/neutral` 信号的栈。
+  - fail(探索池,0):样本中未出现 `declining` 栈项目。
+- **输出中展示的 Top 项**(按桶内 `pct`):
+  - unknown:`Ebony-Vinyl/dsh-our-free-model`(JS, v=1155/d)、`ccch1mneyyy/dsh-Go`(Dart, v=1195/d)、`Droid-Deck/DroidDeck`(Kotlin, v=292/d)、`heydamir/unslop`(JS, v=624/d)、`KnifeLemon/Filee`(C#, v=465/d)
+  - pass:`Niko1221/Strata`(C++/neutral)、`Gathin23/cleanyourtv`(Python/rising)、`storytold/craft-anything`(Rust/rising)
+- **结论**:`unknown 冒头 ✓`;未发现新的限流/请求层阻塞,无需放宽任何查询限定符。
+
+---
+
+## 三、仍存在的阻塞 / 缺口
+
+1. **锚定源仍是 7 条手写种子**:unknown 的 5 个项目全部来自 seed 缺键的语言(JS/Dart/Kotlin/C#),说明当前 unknown 很大程度由「seed 未覆盖」驱动;补齐锚定源后分布会变化,这是 gate 的最大上限。
+2. **匿名额度仍是硬约束**:core 60/hr,本轮 20 次 Tier1 后剩余约 38;要扩大 `--top-n` 或做多次迭代仍需只读 token(走环境变量)。
+3. **fail=0 样本不足**:当前 20 个候选未覆盖 `declining` 栈,无法验证 fail 路由的真实占比;扩大样本(更高 `--top-n` 或按语言查询)后才能校准。
+4. **Tier1 覆盖偏差**:75 个候选中只取了按 stars 排序的前 20,且 T0 仅 3 条查询(base/Rust/TS),真实全量分布仍受查询覆盖与 `per_page=30` 限制。
+5. **既有 fidelity 缺口未变**:星/龄代理非真增速、adoption(dependents/downloads)未接入、90-180d/≥180d 桶在 `created:>=90d` 窗口下不可达、Tier1 非 GraphQL 批量。
