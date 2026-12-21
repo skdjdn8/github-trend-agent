@@ -1,0 +1,9 @@
+{
+  "Rust":       {"level": "rising",    "source": "人工快照", "updated_at": "2026-12-20"},
+  "Go":         {"level": "rising",    "source": "人工快照", "updated_at": "2026-12-20"},
+  "Python":     {"level": "rising",    "source": "人工快照", "updated_at": "2026-12-20"},
+  "TypeScript": {"level": "rising",    "source": "人工快照", "updated_at": "2026-12-20"},
+  "Java":       {"level": "neutral",   "source": "人工快照", "updated_at": "2026-12-20"},
+  "C++":        {"level": "neutral",   "source": "人工快照", "updated_at": "2026-12-20"},
+  "PHP":        {"level": "declining", "source": "人工快照", "updated_at": "2026-12-20"}
+}
