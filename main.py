@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import adapters
 import anchors
+import daily_report
 import explore
 import gate as gate_mod
 import github_api
@@ -97,7 +98,14 @@ def mock_rows():
 def build_parser():
     ap = argparse.ArgumentParser(description="GitHub 趋势 Agent v5 M2a")
     ap.add_argument("--mock", action="store_true", help="无网络 5 样本自测(保留旧行为)")
-    ap.add_argument("--offline", action="store_true", help="无网络完整链路(fixture T0→T1→T2→score→gate→落库)")
+    ap.add_argument("--offline", action="store_true", help="无网络完整链路(fixture T0→T1→T2→score→gate→daily/weekly)")
+    ap.add_argument("--daily", action="store_true", help="仅生成某日 daily 报告(消费 DB 已有 scores/gate/LLM 结果)")
+    ap.add_argument("--weekly", action="store_true", help="生成周报(top10+主题+动量,消费 DB 已有数据)")
+    ap.add_argument("--report-dir", default=None, help="报告输出目录(默认 logs/reports)")
+    ap.add_argument("--llm-mock", action="store_true", help="使用确定性 mock LLM(离线测试;不冒充真实 LLM)")
+    ap.add_argument("--daily-new", type=int, default=None, help="daily 新面孔配额(默认 5)")
+    ap.add_argument("--daily-familiar", type=int, default=None, help="daily 熟悉项配额(默认 3)")
+    ap.add_argument("--daily-explore", type=int, default=None, help="daily 探索项配额(默认 2)")
     ap.add_argument("--top-n", type=int, default=None, help="Tier1 拉取元数据的候选数上限(默认 %(default)s)")
     ap.add_argument("--tier2-n", type=int, default=None, help="Tier2 深挖的 repo 数上限(默认 min(top_n, 30))")
     ap.add_argument("--db", default=None, help="SQLite 库路径(默认 data/trend_agent.db 或环境变量 TREND_AGENT_DB)")
@@ -235,6 +243,14 @@ def _apply_cli_config(cfg, args):
         cfg.skip_tier2 = True
     if args.offline:
         cfg.offline = True
+    if args.report_dir is not None:
+        cfg.report_dir = args.report_dir
+    if args.daily_new is not None:
+        cfg.daily_new_faces = max(args.daily_new, 0)
+    if args.daily_familiar is not None:
+        cfg.daily_familiar = max(args.daily_familiar, 0)
+    if args.daily_explore is not None:
+        cfg.daily_explore = max(args.daily_explore, 0)
     return cfg
 
 
@@ -266,6 +282,23 @@ def _run_mock(cfg, now, args):
 
 def _run_offline(cfg, now, args):
     return offline.run_offline(cfg, now, seed_data=load_seed())
+
+
+def _run_daily(cfg, args):
+    try:
+        date = _parse_cli_date(args.date)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    db_path = storage.resolve_db_path(args.db)
+    conn = _open_db(db_path)
+    try:
+        report = daily_report.generate_daily(
+            conn, date, cfg=cfg, report_dir=cfg.report_dir, mock_llm=args.llm_mock)
+        daily_report.print_daily_report(report)
+        return 0
+    finally:
+        conn.close()
 
 
 def _run_real(cfg, now):
@@ -384,6 +417,8 @@ def main(argv=None):
         return rc
 
     now = datetime.now(timezone.utc)
+    if args.daily and not args.offline:
+        return _run_daily(cfg, args)
     if args.mock and not args.offline:
         return _run_mock(cfg, now, args)
     if cfg.offline:

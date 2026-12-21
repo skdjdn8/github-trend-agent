@@ -169,18 +169,20 @@ def list_pool(conn, active_only=True):
     return out
 
 
-def draw(conn, date=None, n=2, seed=None):
+def draw(conn, date=None, n=2, seed=None, exclude=None):
     """抽取探索项:周期内轮转不重复,耗尽后进入下一周期。
 
     - seed=None:按 seed_rank/full_name 确定性顺序抽取(支持显式重排)。
     - seed 给定:同 date/cycle/seed 下确定性随机(测试可复现)。
+    - exclude:本次不参与抽取的项目名集合(如当日 gate=pass 的熟悉项,避免混入)。
     返回 list[{full_name, repo_id, seed_rank, draw_count, cycle, last_drawn_date}]。
     """
     date = _date_str(date)
     n = max(int(n), 0)
     if n == 0:
         return []
-    active = list_pool(conn, active_only=True)
+    exclude = set(exclude or [])
+    active = [it for it in list_pool(conn, active_only=True) if it["full_name"] not in exclude]
     if not active:
         return []
     cycle = get_cycle(conn)

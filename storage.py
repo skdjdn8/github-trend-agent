@@ -702,3 +702,42 @@ def count_llm_cache(conn, stage=None):
     else:
         row = conn.execute("SELECT COUNT(*) AS c FROM llm_cache WHERE stage = ?", (stage,)).fetchone()
     return int(row["c"]) if row else 0
+
+
+# ---------------- reports (daily / weekly) ----------------
+def get_daily_report(conn, date):
+    row = conn.execute("SELECT * FROM daily_reports WHERE date = ?", (_date_str(date),)).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row["report_json"])
+    except (TypeError, ValueError):
+        return None
+
+
+def save_daily_report(conn, date, report):
+    conn.execute(
+        "INSERT INTO daily_reports (date, report_json, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(date) DO UPDATE SET report_json=excluded.report_json",
+        (_date_str(date), json.dumps(report, ensure_ascii=False), _utc_now_iso()),
+    )
+    conn.commit()
+
+
+def get_weekly_report(conn, week):
+    row = conn.execute("SELECT * FROM weekly_reports WHERE week = ?", (str(week),)).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row["report_json"])
+    except (TypeError, ValueError):
+        return None
+
+
+def save_weekly_report(conn, week, report):
+    conn.execute(
+        "INSERT INTO weekly_reports (week, report_json, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(week) DO UPDATE SET report_json=excluded.report_json",
+        (str(week), json.dumps(report, ensure_ascii=False), _utc_now_iso()),
+    )
+    conn.commit()

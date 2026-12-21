@@ -1,0 +1,328 @@
+"""daily v5 输出离线测试:四栏/配额/幂等/探索轮转/关注池/LLM 不可用/CLI。全部临时 DB,不联网。"""
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import config
+import daily_report
+import explore
+import llm
+import main
+import storage
+import watchlist
+
+DATE = "2026-12-21"
+DATE2 = "2026-12-22"
+MARKET = {
+    "Rust": {"level": "rising", "source": "seed", "updated_at": "2026-12-20"},
+    "Go": {"level": "rising", "source": "seed", "updated_at": "2026-12-20"},
+    "TypeScript": {"level": "rising", "source": "seed", "updated_at": "2026-12-20"},
+    "PHP": {"level": "declining", "source": "seed", "updated_at": "2026-12-20"},
+}
+
+BASE_SPECS = [
+    # full_name, lang, stars, forks, gate, trend
+    ("new/zig-crypto", "Zig", 1200, 1, "unknown", 0.90),
+    ("jvm/kotlin-svc", "Kotlin", 420, 1, "unknown", 0.80),
+    ("new/rust-tool", "Rust", 900, 3, "pass", 0.70),
+    ("rust/fast-parser", "Rust", 400, 2, "pass", 0.65),
+    ("new/ts-bundler", "TypeScript", 600, 2, "pass", 0.60),
+    ("go/agent-kit", "Go", 3000, 10, "pass", 0.55),
+    ("legacy/php-cms", "PHP", 900, 4, "pass", 0.50),
+    ("legacy/php-blog", "PHP", 260, 1, "fail", 0.20),
+]
+
+
+def tier2_for(name):
+    return {
+        "unique_contributors": 8, "commits_30d": 20, "issues_total": 5,
+        "issue_close_rate": 0.6, "issue_response_hours": 12.0, "release_count": 2,
+        "downloads": 500, "dependents": 12, "dependents_source": "fixture",
+        "readme_chars": 100, "readme_excerpt": f"# {name}\nfixture readme",
+        "readme_sha": f"rsha-{name}", "latest_commit_sha": f"csha-{name}",
+        "missing": [], "errors": {},
+    }
+
+
+def write_day(conn, date, specs=None):
+    specs = specs or BASE_SPECS
+    for name, lang, stars, forks, gate, trend in specs:
+        rid = storage.upsert_repo(conn, {
+            "full_name": name, "lang": lang, "lang_bucket": "其他", "age_bucket": "0-30d",
+            "stars": stars, "forks": forks, "gate_result": gate, "trend_score": trend,
+        })
+        storage.write_snapshot(conn, rid, date, stars=stars, forks=forks,
+                               tier2=tier2_for(name), meta={"topics": ["fixture"]})
+        storage.write_score(conn, rid, date, {
+            "v30": 10.0, "v7": 8.0, "a": 0.8, "pulse": 0.2, "growth": 0.5,
+            "adoption_growth": 0.4, "community": 0.3, "pulse_penalty": 1.0,
+            "trend_score": trend, "is_proxy": 0, "detail": {"missing": []},
+        })
+
+
+class DailyCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self._tmp.name, "daily.db")
+        self.report_dir = os.path.join(self._tmp.name, "reports")
+        self.conn = storage.connect(self.db)
+        storage.init_db(self.conn)
+        storage.import_market_signals(self.conn, MARKET)
+        write_day(self.conn, DATE)
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def _generate(self, date=DATE, cfg=None, provider=None, mock_llm=True):
+        cfg = cfg or config.AgentConfig()
+        return daily_report.generate_daily(
+            self.conn, date, cfg=cfg, provider=provider, market=MARKET,
+            report_dir=self.report_dir, mock_llm=mock_llm)
+
+
+class TestDailyOutput(DailyCase):
+    def test_four_columns_llm_flow_picks_and_files(self):
+        provider = llm.MockLLMProvider()
+        report = self._generate(provider=provider)
+        cols = report["columns"]
+        self.assertEqual(report["llm_status"], "mock")
+        self.assertFalse(report["replayed"])
+        # 新面孔:2 条 unknown(主角),配额 5 候选不足标注
+        self.assertEqual([x["full_name"] for x in cols["new_faces"]],
+                         ["new/zig-crypto", "jvm/kotlin-svc"])
+        # 熟悉项:3 条 pass,按 LLM quality 降序
+        fam = cols["familiar"]
+        self.assertEqual(len(fam), 3)
+        qualities = [x["quality_score"] for x in fam]
+        self.assertEqual(qualities, sorted(qualities, reverse=True))
+        self.assertTrue(all(x["llm_verdict"] in llm.STRONG_VERDICTS for x in fam))
+        self.assertTrue(all(x["evidence"] for x in fam))
+        # 探索:1 条 fail 从探索池抽取
+        self.assertEqual([x["full_name"] for x in cols["explore"]], ["legacy/php-blog"])
+        self.assertEqual(cols["explore"][0]["cycle"], 0)
+        # shortfall 标注
+        sf = {s["channel"]: s for s in report["shortfalls"]}
+        self.assertEqual(sf["unknown"]["quota"], 5)
+        self.assertEqual(sf["unknown"]["actual"], 2)
+        self.assertIn("候选不足", sf["unknown"]["note"])
+        self.assertEqual(sf["explore"]["quota"], 2)
+        self.assertEqual(sf["explore"]["actual"], 1)
+        # 只对 pass 调用 provider:5 pass × 2 stages
+        self.assertEqual(len(provider.calls), 10)
+        self.assertEqual({c["full_name"] for c in provider.calls},
+                         {x[0] for x in BASE_SPECS if x[4] == "pass"})
+        # picks 持久化
+        picks = storage.list_picks(self.conn, date=DATE)
+        self.assertEqual({p["channel"] for p in picks}, {"unknown", "pass", "explore"})
+        self.assertEqual(len(picks), 6)
+        self.assertTrue(all(p["reason"] for p in picks))
+        self.assertEqual({p["verdict"] for p in picks if p["channel"] == "unknown"}, {"unknown"})
+        self.assertEqual({p["verdict"] for p in picks if p["channel"] == "explore"}, {"fail"})
+        # 探索池持久化
+        pool = explore.list_pool(self.conn)
+        self.assertEqual([x["full_name"] for x in pool], ["legacy/php-blog"])
+        self.assertEqual(pool[0]["draw_count"], 1)
+        # 报告文件
+        files = report["files"]
+        self.assertTrue(os.path.exists(files["json"]))
+        self.assertTrue(os.path.exists(files["markdown"]))
+        with open(files["json"], encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["date"], DATE)
+        self.assertEqual(saved["stats"]["selected"],
+                         {"new_faces": 2, "familiar": 3, "explore": 1})
+        with open(files["markdown"], encoding="utf-8") as f:
+            md = f.read()
+        for text in ["新面孔", "熟悉项", "探索", "关注池变化", "候选不足标注", "mock"]:
+            self.assertIn(text, md, text)
+        # LLM 结果持久化
+        self.assertEqual(storage.count_llm_cache(self.conn, "strong"), 5)
+        self.assertEqual(len(storage.list_llm_judgments(self.conn, date=DATE, stage="strong")), 5)
+
+    def test_idempotent_same_day_replay(self):
+        provider = llm.MockLLMProvider()
+        r1 = self._generate(provider=provider)
+        n_calls = len(provider.calls)
+        picks1 = storage.list_picks(self.conn, date=DATE)
+        r2 = self._generate(provider=provider)
+        self.assertTrue(r2["replayed"])
+        self.assertEqual(r2["columns"], r1["columns"])
+        self.assertEqual(r2["picks"], r1["picks"])
+        self.assertEqual(len(provider.calls), n_calls)             # 未重复调用 LLM
+        self.assertEqual(storage.list_picks(self.conn, date=DATE), picks1)
+        pool = explore.list_pool(self.conn)
+        self.assertEqual(pool[0]["draw_count"], 1)                  # 未重复抽取探索池
+
+    def test_llm_unavailable_degrades_without_fabrication(self):
+        provider = llm.UnavailableProvider()
+        report = self._generate(provider=provider)
+        self.assertEqual(report["llm_status"], "unavailable")
+        fam = report["columns"]["familiar"]
+        self.assertEqual(len(fam), 3)
+        # 回退 trend_score 降序;不伪造 LLM 分数/verdict
+        trends = [x["trend_score"] for x in fam]
+        self.assertEqual(trends, sorted(trends, reverse=True))
+        self.assertTrue(all(x["quality_score"] is None for x in fam))
+        self.assertTrue(all(x["llm_verdict"] is None for x in fam))
+        self.assertEqual(storage.count_llm_cache(self.conn), 0)
+        self.assertEqual(storage.list_llm_judgments(self.conn, date=DATE, stage="strong"), [])
+        self.assertTrue(report["picks"])
+
+    def test_quotas_override_and_shortfall_annotation(self):
+        cfg = config.AgentConfig(daily_new_faces=4, daily_familiar=1, daily_explore=1)
+        report = self._generate(cfg=cfg)
+        self.assertEqual(report["quotas"], {"new_faces": 4, "familiar": 1, "explore": 1})
+        self.assertEqual(len(report["columns"]["new_faces"]), 2)
+        self.assertEqual(len(report["columns"]["familiar"]), 1)
+        self.assertEqual(len(report["columns"]["explore"]), 1)
+        sf = {s["channel"]: s for s in report["shortfalls"]}
+        self.assertIn("unknown", sf)
+        self.assertEqual(sf["unknown"]["quota"], 4)
+        self.assertNotIn("pass", sf)
+        self.assertNotIn("explore", sf)
+
+    def test_forks_never_affect_gate_or_channel(self):
+        # fail 项目 forks 极高仍只能进探索;pass 项目 forks=0 仍是熟悉项
+        specs = [list(s) for s in BASE_SPECS]
+        for s in specs:
+            if s[0] == "legacy/php-blog":
+                s[3] = 999999
+            if s[0] == "new/rust-tool":
+                s[3] = 0
+        write_day(self.conn, DATE, [tuple(s) for s in specs])
+        report = self._generate(cfg=config.AgentConfig(daily_familiar=5))
+        self.assertIn("new/rust-tool", [x["full_name"] for x in report["columns"]["familiar"]])
+        self.assertEqual([x["full_name"] for x in report["columns"]["explore"]],
+                         ["legacy/php-blog"])
+        self.assertNotIn("legacy/php-blog", [x["full_name"] for x in report["columns"]["familiar"]])
+
+    def test_empty_data_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "empty.db")
+            conn = storage.connect(db)
+            storage.init_db(conn)
+            try:
+                report = daily_report.generate_daily(
+                    conn, DATE, cfg=config.AgentConfig(), provider=llm.MockLLMProvider(),
+                    market={}, report_dir=td)
+                self.assertEqual(report["stats"]["unknown"], 0)
+                self.assertEqual(report["picks"], [])
+                self.assertEqual(report["columns"]["new_faces"], [])
+                self.assertTrue(os.path.exists(report["files"]["json"]))
+            finally:
+                conn.close()
+
+
+class TestDailyRotationAndWatchlist(DailyCase):
+    def test_explore_rotation_across_days_and_excludes_pass(self):
+        specs = list(BASE_SPECS) + [
+            ("f/one", "PHP", 100, 1, "fail", 0.1),
+            ("f/two", "PHP", 100, 1, "fail", 0.1),
+            ("f/three", "PHP", 100, 1, "fail", 0.1),
+        ]
+        write_day(self.conn, DATE, specs)
+        write_day(self.conn, DATE2, specs)
+        # 显式 seed 探索池(故意把 pass 项目也放进去,验证不会混入熟悉项)
+        explore.seed_pool(self.conn, ["new/rust-tool", "f/one", "f/two", "f/three",
+                                      "legacy/php-blog"], source="seed", reset=True)
+        r1 = self._generate(date=DATE)
+        day1 = [x["full_name"] for x in r1["columns"]["explore"]]
+        self.assertEqual(day1, ["f/one", "f/two"])
+        self.assertNotIn("new/rust-tool", day1)
+        r2 = self._generate(date=DATE2)
+        day2 = [x["full_name"] for x in r2["columns"]["explore"]]
+        self.assertEqual(day2, ["f/three", "legacy/php-blog"])     # 不重复 day1
+        self.assertTrue(set(day1).isdisjoint(set(day2)))
+        for name in day1 + day2:
+            self.assertNotIn(name, [x["full_name"] for x in r1["columns"]["familiar"]])
+
+    def test_watchlist_changes_added_removed_changed(self):
+        watchlist.add(self.conn, "new/rust-tool", date=DATE, note="track")
+        watchlist.add(self.conn, "go/agent-kit", date=DATE, note="track2")
+        r1 = self._generate(date=DATE)
+        wl1 = r1["columns"]["watchlist_changes"]
+        self.assertEqual(sorted(x["full_name"] for x in wl1["added"]),
+                         ["go/agent-kit", "new/rust-tool"])
+        self.assertEqual(wl1["removed"], [])
+        self.assertEqual(wl1["changed"], [])
+        # 第二天:rust-tool stars/trend 变化,agent-kit 移出
+        specs2 = []
+        for s in BASE_SPECS:
+            if s[0] == "new/rust-tool":
+                specs2.append((s[0], s[1], 1500, s[3], s[4], 0.95))
+            else:
+                specs2.append(s)
+        write_day(self.conn, DATE2, specs2)
+        watchlist.remove(self.conn, "go/agent-kit", date=DATE2)
+        r2 = self._generate(date=DATE2)
+        wl2 = r2["columns"]["watchlist_changes"]
+        self.assertEqual([x["full_name"] for x in wl2["removed"]], ["go/agent-kit"])
+        self.assertEqual([x["full_name"] for x in wl2["changed"]], ["new/rust-tool"])
+        self.assertIn("stars", wl2["changed"][0]["diffs"])
+        self.assertEqual(wl2["added"], [])
+        # 关注池持久化
+        names = [x["full_name"] for x in watchlist.list_watchlist(self.conn)]
+        self.assertEqual(names, ["new/rust-tool"])
+
+
+class TestDailyCli(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self._tmp.name, "cli.db")
+        self.report_dir = os.path.join(self._tmp.name, "reports")
+        conn = storage.connect(self.db)
+        storage.init_db(conn)
+        storage.import_market_signals(conn, MARKET)
+        write_day(conn, DATE)
+        write_day(conn, DATE2)
+        conn.close()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = main.main(argv)
+        return rc, out.getvalue()
+
+    def test_daily_cli_with_mock_llm(self):
+        rc, out = self._run(["--daily", "--db", self.db, "--date", DATE,
+                             "--report-dir", self.report_dir, "--llm-mock"])
+        self.assertEqual(rc, 0)
+        for text in ["v5 四栏", "新面孔(unknown · 主角)", "熟悉项(pass · 配角)",
+                     "探索(fail/探索池)", "关注池变化", "LLM 状态: mock",
+                     "统计: unknown=2 pass=5 fail=1", "unknown 冒头 ✓", "报告文件:"]:
+            self.assertIn(text, out, text)
+        self.assertTrue(os.path.exists(os.path.join(self.report_dir, f"daily-{DATE}.md")))
+        self.assertTrue(os.path.exists(os.path.join(self.report_dir, f"daily-{DATE}.json")))
+
+    def test_daily_cli_without_key_reports_unavailable(self):
+        env = dict(os.environ)
+        env.pop("LLM_API_KEY", None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            rc, out = self._run(["--daily", "--db", self.db, "--date", DATE,
+                                 "--report-dir", self.report_dir])
+        self.assertEqual(rc, 0)
+        self.assertIn("LLM 状态: unavailable", out)
+        self.assertIn("未伪造", out)
+        conn = storage.connect(self.db)
+        try:
+            report = storage.get_daily_report(conn, DATE)
+            self.assertEqual(report["llm_status"], "unavailable")
+            self.assertEqual(storage.count_llm_cache(conn), 0)
+        finally:
+            conn.close()
+
+    def test_daily_cli_invalid_date(self):
+        rc, _ = self._run(["--daily", "--db", self.db, "--date", "2026/12/21"])
+        self.assertEqual(rc, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
