@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 import adapters
 import anchors
+import calibration
 import daily_report
 import explore
 import feedback
@@ -151,6 +152,11 @@ def build_parser():
     # M3:飞轮
     ap.add_argument("--flywheel", action="store_true", help="运行飞轮(晋升/降级/淘汰 + 探索预算调整)")
     ap.add_argument("--flywheel-dry-run", action="store_true", help="飞轮 dry-run 摘要(不写库)")
+    # M3:离线校准
+    ap.add_argument("--calibrate", action="store_true", help="基于已标注 labels 离线校准权重/few-shot(样本不足→pending)")
+    ap.add_argument("--calibrate-enable", action="store_true", help="显式启用当前 ready 校准版本")
+    ap.add_argument("--calibrate-disable", action="store_true", help="回退到 v5 基线权重(保留校准记录)")
+    ap.add_argument("--calibration-show", action="store_true", help="显示校准状态与基线/校准权重")
     return ap
 
 
@@ -179,8 +185,10 @@ def _handle_db_commands(args, cfg):
     profile_cmds = any([args.profile_show, args.profile_rebuild, args.profile_set,
                         args.profile_import])
     flywheel_cmds = any([args.flywheel, args.flywheel_dry_run])
+    cal_cmds = any([args.calibrate, args.calibrate_enable, args.calibrate_disable,
+                    args.calibration_show])
     if not any([args.init_db, args.import_seed is not None, args.set_signal, args.show_market,
-                pool_cmds, watch_cmds, feedback_cmds, profile_cmds, flywheel_cmds]):
+                pool_cmds, watch_cmds, feedback_cmds, profile_cmds, flywheel_cmds, cal_cmds]):
         return False, 0
     db_path = storage.resolve_db_path(args.db)
     conn = _open_db(db_path)
@@ -333,6 +341,30 @@ def _handle_db_commands(args, cfg):
         if args.flywheel:
             res = flywheel.run(conn, date=args.date or cmd_date, cfg=cfg, dry_run=False)
             print(flywheel.format_summary(res))
+        # ---- 离线校准(M3) ----
+        if args.calibrate:
+            cal = calibration.calibrate(conn, cfg=cfg)
+            print(f"校准完成: status={cal['status']} version={cal.get('version')} "
+                  f"enabled={cal.get('enabled')} samples={cal['sample_count']}/{cal['min_samples']}")
+            print(calibration.format_summary(cal, calibration.active_settings(conn)))
+        if args.calibrate_enable:
+            try:
+                cal = calibration.enable(conn)
+            except ValueError as e:
+                print(f"校准启用失败: {e}", file=sys.stderr)
+                return True, 2
+            print(f"校准已启用: version={cal['version']} prompt_version="
+                  f"{calibration.active_settings(conn)['prompt_version']}")
+            print(calibration.format_summary(cal, calibration.active_settings(conn)))
+        if args.calibrate_disable:
+            cal = calibration.disable(conn)
+            print("校准已回退基线: enabled=False active_version="
+                  f"{calibration.active_settings(conn)['version']}")
+            if cal:
+                print(calibration.format_summary(cal, calibration.active_settings(conn)))
+        if args.calibration_show:
+            print(calibration.format_summary(calibration.load_calibration(conn),
+                                             calibration.active_settings(conn)))
         if args.init_db and not (args.import_seed is not None or args.set_signal or args.show_market):
             print(f"DB 已初始化/迁移: {db_path} (schema v{storage.schema_version(conn)})")
         return True, rc

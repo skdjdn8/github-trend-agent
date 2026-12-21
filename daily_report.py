@@ -11,6 +11,7 @@ import json
 import os
 from datetime import datetime, timezone
 
+import calibration
 import config
 import explore
 import llm
@@ -202,7 +203,10 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     fail_rows = [r for r in rows if r.get("gate_result") == "fail"]
 
     # 1) LLM 两级评判:仅 gate=pass;unknown/fail 不调用 provider
-    llm_results = llm.judge_rows(conn, pass_rows, provider, date=date, cfg=cfg, market=market)
+    #    校准仅在显式启用时生效(权重/few-shot/prompt+缓存版本);否则与 v5 基线一致。
+    cal_settings = calibration.active_settings(conn)
+    llm_results = llm.judge_rows(conn, pass_rows, provider, date=date, cfg=cfg, market=market,
+                                 calibration=cal_settings)
     for r in pass_rows:
         r["llm"] = llm_results.get(r["full_name"])
 
@@ -328,6 +332,16 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         "quotas": {"new_faces": q_new, "familiar": q_fam, "explore": q_exp},
         "profile": profile_info,
         "personalization": personalization,
+        "calibration": {
+            "enabled": cal_settings.get("enabled"),
+            "status": cal_settings.get("status"),
+            "active_version": cal_settings.get("version"),
+            "baseline_version": cal_settings.get("baseline_version"),
+            "prompt_version": cal_settings.get("prompt_version"),
+            "quality_weights": cal_settings.get("quality_weights"),
+            "baseline_quality_weights": cal_settings.get("baseline_quality_weights"),
+            "few_shot_ids": cal_settings.get("few_shot_ids") or [],
+        },
         "columns": {
             "new_faces": new_entries,
             "familiar": fam_entries,
@@ -366,6 +380,10 @@ def render_daily_markdown(report):
                      f"(仅影响 familiar/explore 排序与探索配额,不改变 gate)")
     else:
         lines.append("- 画像个性化: 未启用(画像为空,行为与 M2b 一致)")
+    cal_info = report.get("calibration") or {}
+    lines.append(f"- 校准: active_version={cal_info.get('active_version')} "
+                 f"baseline_version={cal_info.get('baseline_version')} "
+                 f"enabled={cal_info.get('enabled')} prompt_version={cal_info.get('prompt_version')}")
     stats = report.get("stats") or {}
     lines.append(f"- 统计: unknown={stats.get('unknown')} pass={stats.get('pass')} "
                  f"fail={stats.get('fail')}")

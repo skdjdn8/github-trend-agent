@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -30,6 +31,7 @@ PROMPT_VERSION = "v5-rubric-1"
 CHEAP_PROMPT_VERSION = "v5-cheap-1"
 STRONG_VERDICTS = ("strong_yes", "weak_yes", "no")
 SCORE_KEYS = ("problem", "trend", "substance", "growth", "lifecycle")
+SCORE_WEIGHT_ORDER = ("trend", "substance", "growth", "problem", "lifecycle")
 SCORE_WEIGHTS = {
     "trend": 0.30,
     "substance": 0.30,
@@ -37,6 +39,7 @@ SCORE_WEIGHTS = {
     "problem": 0.10,
     "lifecycle": 0.10,
 }
+BASELINE_PROMPT_VERSION = "v5-rubric-1"
 QUALITY_TOLERANCE = 0.05
 EVIDENCE_LEVELS = ("SELF", "DATA")
 MAX_README_EXCERPT = 4000
@@ -56,10 +59,52 @@ class LLMValidationError(LLMError):
 
 
 # ---------------- 加权公式与校验 ----------------
-def weighted_quality(scores):
-    """quality_score = (0.30·trend + 0.30·substance + 0.20·growth + 0.10·problem + 0.10·lifecycle) × 20。"""
-    total = sum(SCORE_WEIGHTS[k] * float(scores[k]) for k in SCORE_KEYS)
+def weighted_quality(scores, weights=None):
+    """quality_score = (0.30·trend + 0.30·substance + 0.20·growth + 0.10·problem + 0.10·lifecycle) × 20。
+
+    weights 可选(离线校准启用时传入);默认 v5 基线 SCORE_WEIGHTS。
+    """
+    w = weights or SCORE_WEIGHTS
+    total = sum(float(w.get(k, SCORE_WEIGHTS[k])) * float(scores[k]) for k in SCORE_KEYS)
     return round(total * 20, 6)
+
+
+def format_weight_formula(weights=None):
+    """公式文本:基线保持两位小数(0.30 等);校准权重按 4 位小数精确输出(避免舍入导致校验偏差)。"""
+    w = weights or SCORE_WEIGHTS
+    is_baseline = all(abs(float(w.get(k, SCORE_WEIGHTS[k])) - SCORE_WEIGHTS[k]) < 1e-9
+                      for k in SCORE_KEYS)
+    parts = []
+    for k in SCORE_WEIGHT_ORDER:
+        v = float(w.get(k, SCORE_WEIGHTS[k]))
+        txt = f"{v:.2f}" if is_baseline else f"{v:.4f}".rstrip("0").rstrip(".")
+        parts.append(f"{txt}·{k}")
+    return " + ".join(parts)
+
+
+def parse_weight_formula(prompt):
+    """从 prompt 的加权公式行解析权重(供 mock provider 与校准后的公式保持一致)。"""
+    if not isinstance(prompt, str):
+        return None
+    m = re.search(r"\(([^()]*)\)\s*×\s*20", prompt)
+    if not m:
+        return None
+    weights = {}
+    for part in m.group(1).split("+"):
+        mm = re.match(r"\s*([0-9.]+)\s*·\s*(\w+)\s*$", part)
+        if not mm:
+            return None
+        weights[mm.group(2)] = float(mm.group(1))
+    if set(weights.keys()) != set(SCORE_KEYS):
+        return None
+    return weights
+
+
+def effective_prompt_version(calibration=None):
+    """校准启用时 prompt 版本带校准版本,保证缓存 key 随 prompt 变化失效。"""
+    if calibration and calibration.get("enabled") and calibration.get("version"):
+        return f"{PROMPT_VERSION}+cal.{calibration['version']}"
+    return PROMPT_VERSION
 
 
 def _is_number(v):
@@ -85,7 +130,7 @@ def _reject_constant(value):
     raise LLMValidationError(f"LLM 输出包含非法 JSON 常量: {value}")
 
 
-def validate_strong_result(data):
+def validate_strong_result(data, weights=None):
     """校验强模型 rubric 输出;失败抛 LLMValidationError,不静默补全/编造。"""
     if not isinstance(data, dict):
         raise LLMValidationError("强模型输出必须是 JSON 对象")
@@ -108,7 +153,7 @@ def validate_strong_result(data):
     quality = data.get("quality_score")
     if not _is_number(quality):
         raise LLMValidationError("quality_score 必须是数字")
-    expected = weighted_quality(clean_scores)
+    expected = weighted_quality(clean_scores, weights)
     if abs(float(quality) - expected) > QUALITY_TOLERANCE:
         raise LLMValidationError(
             f"quality_score={quality} 与加权公式计算值 {expected:.3f} 不一致"
@@ -202,7 +247,7 @@ __README_EXCERPT__
 }
 
 加权:quality_score =
-  (0.30·trend + 0.30·substance + 0.20·growth + 0.10·problem + 0.10·lifecycle) × 20
+  (__WEIGHT_FORMULA__) × 20
 
 【工程约束】
 - temperature = 0
@@ -319,7 +364,23 @@ def build_context(row, market=None, readme_excerpt=None, readme_sha=None,
     }
 
 
-def build_strong_prompt(ctx):
+def format_few_shot_section(examples):
+    """把已标注反馈样本格式化为 prompt 独立示例区(仅真实 labels/明确 fixture)。"""
+    if not examples:
+        return ""
+    lines = ["", "【示例(来自已标注反馈; 独立示例区,仅作标定参考,不是当前评估对象)】"]
+    for i, ex in enumerate(examples, 1):
+        line = (f"示例{i}: 项目={ex.get('full_name')} 用户反馈={ex.get('signal')} "
+                f"来源={ex.get('source')} 日期={ex.get('date')}")
+        ref = ex.get("reference")
+        if ref:
+            tag = "(mock参考,非真实LLM)" if ex.get("reference_mock") else ""
+            line += f" 参考输出{tag}=" + json.dumps(ref, ensure_ascii=False, sort_keys=True)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def build_strong_prompt(ctx, calibration=None):
     meta_txt = _meta_json(ctx.get("normalized_metadata") or {})
     market_txt = ctx.get("market_signal_text")
     if not market_txt:
@@ -330,12 +391,18 @@ def build_strong_prompt(ctx):
         else:
             market_txt = _format_market_signal(ctx.get("lang"), None)
     excerpt = ctx.get("readme_excerpt") or "(README 节选缺失)"
-    return (_STRONG_PROMPT
-            .replace("__FULL_NAME__", str(ctx.get("full_name") or ""))
-            .replace("__GATE_RESULT__", str(ctx.get("gate_result") or ""))
-            .replace("__MARKET_SIGNAL__", str(market_txt))
-            .replace("__NORMALIZED_META__", meta_txt)
-            .replace("__README_EXCERPT__", excerpt))
+    cal = calibration if (calibration and calibration.get("enabled")) else None
+    weights = (cal or {}).get("quality_weights") or SCORE_WEIGHTS
+    prompt = (_STRONG_PROMPT
+              .replace("__FULL_NAME__", str(ctx.get("full_name") or ""))
+              .replace("__GATE_RESULT__", str(ctx.get("gate_result") or ""))
+              .replace("__MARKET_SIGNAL__", str(market_txt))
+              .replace("__NORMALIZED_META__", meta_txt)
+              .replace("__README_EXCERPT__", excerpt)
+              .replace("__WEIGHT_FORMULA__", format_weight_formula(weights)))
+    if cal and cal.get("few_shot"):
+        prompt += format_few_shot_section(cal["few_shot"])
+    return prompt
 
 
 def build_cheap_prompt(ctx):
@@ -356,8 +423,8 @@ def compute_readme_sha(text):
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
-def make_cache_key(ctx, stage, prompt_version, model):
-    """缓存 key:README SHA + 最新 commit SHA + release 数 + prompt 版本(+项目/阶段/模型)。"""
+def make_cache_key(ctx, stage, prompt_version, model, calibration_version=""):
+    """缓存 key:README SHA + 最新 commit SHA + release 数 + prompt 版本(+校准版本/项目/阶段/模型)。"""
     payload = {
         "full_name": ctx.get("full_name"),
         "stage": stage,
@@ -367,6 +434,8 @@ def make_cache_key(ctx, stage, prompt_version, model):
         "commit_sha": ctx.get("latest_commit_sha") or "",
         "release_count": ctx.get("release_count"),
     }
+    if calibration_version:
+        payload["calibration_version"] = calibration_version
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -493,6 +562,7 @@ class MockLLMProvider(BaseProvider):
         # 或 {"cheap": ..., "strong": ...} 全局覆盖(测试用)
         self.responses = responses or {}
         self.calls = []
+        self.prompts = []
 
     def available(self):
         return True
@@ -505,12 +575,12 @@ class MockLLMProvider(BaseProvider):
             return "cheap"
         return "strong"
 
-    def _mock_strong(self, full_name):
+    def _mock_strong(self, full_name, weights=None):
         h = int(hashlib.sha256((full_name or "unknown").encode("utf-8")).hexdigest(), 16)
         scores = {}
         for i, key in enumerate(SCORE_KEYS):
             scores[key] = 1 + ((h >> (4 * i)) % 5)
-        quality = weighted_quality(scores)
+        quality = weighted_quality(scores, weights)
         verdict = "strong_yes" if quality >= 70 else ("weak_yes" if quality >= 45 else "no")
         return {
             "tech_stack": ["mock"],
@@ -528,6 +598,7 @@ class MockLLMProvider(BaseProvider):
 
     def chat(self, messages, model=None, temperature=0, timeout=30):
         prompt = "\n".join(str(m.get("content") or "") for m in (messages or []))
+        self.prompts.append(prompt)
         stage = self._stage(prompt)
         full_name = _extract_full_name(prompt)
         self.calls.append({"stage": stage, "full_name": full_name, "model": model,
@@ -546,7 +617,8 @@ class MockLLMProvider(BaseProvider):
                 "verdict": "weak_yes",
                 "reason": "mock: 进入强模型 rubric(非真实 LLM)",
             }, ensure_ascii=False)
-        return json.dumps(self._mock_strong(full_name), ensure_ascii=False)
+        return json.dumps(self._mock_strong(full_name, parse_weight_formula(prompt)),
+                          ensure_ascii=False)
 
 
 def get_provider(env=None, mock=False, cfg=None, urlopen_fn=None):
@@ -608,8 +680,12 @@ def _resolve_repo_id(conn, ctx, repo_id=None):
     return repo["id"] if repo else None
 
 
-def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
-    """对单个 gate=pass 项目执行 cheap → strong 两级评判(含缓存/校验/降级)。"""
+def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None, calibration=None):
+    """对单个 gate=pass 项目执行 cheap → strong 两级评判(含缓存/校验/降级)。
+
+    calibration: 可选离线校准设置(仅 enabled+ready 时生效:校准权重/few-shot/prompt+缓存版本)。
+    为 None 或未启用时行为与 v5 基线完全一致。
+    """
     gate_result = ctx.get("gate_result")
     if gate_result != "pass":
         return {
@@ -630,15 +706,21 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
     rid = _resolve_repo_id(conn, ctx, repo_id)
     strong_model = getattr(provider, "strong_model", None) or "strong"
     cheap_model = getattr(provider, "cheap_model", None) or "cheap"
-    strong_key = make_cache_key(ctx, "strong", PROMPT_VERSION, strong_model)
-    strong_prompt = build_strong_prompt(ctx)
+    cal = calibration if (calibration and calibration.get("enabled")
+                          and calibration.get("ready", True)) else None
+    quality_weights = (cal.get("quality_weights") if cal else None) or SCORE_WEIGHTS
+    prompt_version = effective_prompt_version(cal)
+    cal_version = (cal.get("version") or "") if cal else ""
+    strong_key = make_cache_key(ctx, "strong", prompt_version, strong_model,
+                                calibration_version=cal_version)
+    strong_prompt = build_strong_prompt(ctx, calibration=cal)
 
     # 1) 强模型缓存命中:相同 README SHA + commit SHA + release 数 + prompt 版本复用
     if conn is not None:
         cached = storage.get_llm_cache(conn, strong_key)
         if cached and cached.get("result") is not None:
             try:
-                result = validate_strong_result(cached["result"])
+                result = validate_strong_result(cached["result"], weights=quality_weights)
                 if rid is not None:
                     storage.save_llm_judgment(
                         conn, rid, date, "strong", "cached", cache_key=strong_key,
@@ -652,6 +734,8 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
                     "cheap": None,
                     "errors": [],
                     "provider": provider.name,
+                    "prompt_version": prompt_version,
+                    "calibration_version": cal_version or None,
                 }
             except LLMValidationError:
                 pass  # 缓存内容损坏则忽略并重判
@@ -659,7 +743,8 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
     errors = []
     cheap_result = None
     cheap_status = None
-    cheap_key = make_cache_key(ctx, "cheap", CHEAP_PROMPT_VERSION, cheap_model)
+    cheap_key = make_cache_key(ctx, "cheap", CHEAP_PROMPT_VERSION, cheap_model,
+                               calibration_version=cal_version)
 
     # 2) 便宜模型 verdict(可缓存)
     if conn is not None:
@@ -708,8 +793,9 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
         }
 
     # 4) 强模型 rubric(重试 + 校验;失败记录错误,不编造)
+    validator = lambda data: validate_strong_result(data, weights=quality_weights)  # noqa: E731
     strong_result, strong_errors, strong_kind = _call_validated(
-        provider, "strong", strong_prompt, strong_model, validate_strong_result, cfg)
+        provider, "strong", strong_prompt, strong_model, validator, cfg)
     errors.extend(strong_errors)
     if strong_result is None:
         if rid is not None and conn is not None:
@@ -726,7 +812,7 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
             "provider": provider.name,
         }
     if conn is not None:
-        storage.put_llm_cache(conn, strong_key, strong_result, "strong", PROMPT_VERSION,
+        storage.put_llm_cache(conn, strong_key, strong_result, "strong", prompt_version,
                               strong_model, provider=provider.name,
                               full_name=ctx.get("full_name"),
                               readme_sha=ctx.get("readme_sha"),
@@ -747,10 +833,12 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None):
         "strong": strong_result,
         "errors": errors,
         "provider": provider.name,
+        "prompt_version": prompt_version,
+        "calibration_version": cal_version or None,
     }
 
 
-def judge_rows(conn, rows, provider, date=None, cfg=None, market=None):
+def judge_rows(conn, rows, provider, date=None, cfg=None, market=None, calibration=None):
     """对评分行批量执行 LLM 评判:只对 gate=pass 调用 provider;返回 {full_name: result}。"""
     out = {}
     for row in rows:
@@ -765,6 +853,6 @@ def judge_rows(conn, rows, provider, date=None, cfg=None, market=None):
             continue
         ctx = row.get("llm_context") or build_context(row, market=market)
         res = judge_repo(conn, ctx, provider, date=date, cfg=cfg,
-                         repo_id=row.get("repo_id"))
+                         repo_id=row.get("repo_id"), calibration=calibration)
         out[row.get("full_name")] = res
     return out

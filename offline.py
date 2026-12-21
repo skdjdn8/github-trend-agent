@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import anchors
 import buckets
+import calibration
 import daily_report
 import llm
 import metrics
@@ -105,9 +106,12 @@ def run_offline(cfg, now, seed_data=None, seed_path=None):
         n30 = sum(1 for r in rows if (r.get("metrics") or {}).get("v30") is not None)
         print(f"快照: 今日 {len(rows)} 条 + 历史快照; 有30d历史={n30} 冷启动代理={len(rows) - n30}")
 
-        # ---- trend_score ----
-        scored = scoring.trend_score(rows, now)
-        print(f"trend_score: {len(scored)} 条(v5 完整公式; 代理标记={sum(1 for r in scored if r['is_proxy'])} 条)")
+        # ---- trend_score(校准仅显式启用时使用校准权重;否则 v5 基线) ----
+        cal_settings = calibration.active_settings(conn)
+        scored = scoring.trend_score(
+            rows, now, weights=cal_settings["trend_weights"] if cal_settings["enabled"] else None)
+        print(f"trend_score: {len(scored)} 条(v5 完整公式; 代理标记={sum(1 for r in scored if r['is_proxy'])} 条; "
+              f"weights_version={cal_settings['version']} enabled={cal_settings['enabled']})")
 
         # ---- 旧版三栏输出(保留兼容输出并填充 route/gate_detail;gate/score 口径不变) ----
         output.daily(scored, market, now, config=cfg)

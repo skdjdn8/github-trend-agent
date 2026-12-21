@@ -25,6 +25,9 @@ from metrics import compute_growth_rate, compute_velocity_metrics
 W_GROWTH = 0.45
 W_ADOPTION = 0.45
 W_COMMUNITY = 0.10
+TREND_WEIGHT_KEYS = ("growth", "adoption_growth", "community")
+DEFAULT_TREND_WEIGHTS = {"growth": W_GROWTH, "adoption_growth": W_ADOPTION,
+                         "community": W_COMMUNITY}
 GROWTH_W_V30 = 0.6
 GROWTH_W_A = 0.4
 COMMUNITY_W_CONTRIB = 0.4
@@ -80,15 +83,22 @@ def _prev_adoption_value(history, field):
     return None
 
 
-def trend_score(repos, now, history_by_name=None):
+def trend_score(repos, now, history_by_name=None, weights=None):
     """计算 v5 trend_score。返回与输入等长的 rows(顺序不变)。
 
     输入 repo 为 Tier1 同构 dict,可选附带:
       - history: storage.load_repo_history() 的结果(或 history_by_name[full_name])
       - tier2: tier2.deep_dive_repo() 的结果
       - metrics: metrics.compute_velocity_metrics() 的结果(可选,自动补算)
+    weights: 可选校准权重 {growth, adoption_growth, community};默认 v5 基线
+      (0.45/0.45/0.10)。仅在显式启用离线校准时由调用方传入。
     """
     history_by_name = history_by_name or {}
+    w_growth = float((weights or {}).get("growth", W_GROWTH))
+    w_adoption = float((weights or {}).get("adoption_growth", W_ADOPTION))
+    w_community = float((weights or {}).get("community", W_COMMUNITY))
+    used_weights = {"growth": w_growth, "adoption_growth": w_adoption,
+                    "community": w_community}
     rows = []
     for r in repos:
         created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
@@ -190,9 +200,9 @@ def trend_score(repos, now, history_by_name=None):
     for row in rows:
         penalty = pulse_penalty(row["pulse"])
         row["pulse_penalty"] = penalty
-        row["trend_score"] = (W_GROWTH * row["growth"]
-                              + W_ADOPTION * row["adoption_growth"]
-                              + W_COMMUNITY * row["community"]) * penalty
+        row["trend_score"] = (w_growth * row["growth"]
+                              + w_adoption * row["adoption_growth"]
+                              + w_community * row["community"]) * penalty
         row["pct"] = row["growth"]        # 向后兼容:旧输出/旧测试用 pct
         missing = []
         if row["is_proxy"]:
@@ -209,6 +219,7 @@ def trend_score(repos, now, history_by_name=None):
             "growth_source": "proxy_stars_age" if row["is_proxy"] else "snapshot",
             "adoption_source": row["adoption_source"],
             "missing": missing,
+            "trend_weights": dict(used_weights),
         }
         row.pop("_contributors", None)
         row.pop("_close_rate", None)
