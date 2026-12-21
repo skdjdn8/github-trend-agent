@@ -20,6 +20,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 import adapters
+import anchors
 import gate as gate_mod
 import github_api
 import metrics
@@ -164,18 +165,38 @@ def _apply_cli_config(cfg, args):
     return cfg
 
 
-def _run_mock(cfg, market, now):
+def _prepare_market(conn, seed_data=None):
+    market, seeded = anchors.ensure_seed_loaded(conn, seed_path=DEFAULT_SEED_PATH, seed_data=seed_data)
+    if seeded:
+        print(f"市场信号: 已从 seed 导入 {len(market)} 条到 DB(保留 source/updated_at)")
+    else:
+        print(f"市场信号: 从 DB 读取 {len(market)} 条(不覆盖手工更新)")
+    return market
+
+
+def _run_mock(cfg, now, args):
+    # mock 默认内存库,避免测试/演示触碰生产 DB;显式 --db 或环境变量时用文件库
+    if args.db or os.environ.get(storage.ENV_DB):
+        db_path = storage.resolve_db_path(args.db)
+    else:
+        db_path = ":memory:"
+    conn = storage.connect(db_path)
+    storage.init_db(conn)
+    try:
+        market = _prepare_market(conn, seed_data=load_seed())
+    finally:
+        conn.close()
     rows = trend_score(mock_rows(), now)
     daily(rows, market, now, config=cfg)
     return 0
 
 
-def _run_offline(cfg, market, now):
+def _run_offline(cfg, now, args):
     # 占位:完整 fixture 链路在 Phase 9 落地
-    return _run_mock(cfg, market, now)
+    return _run_mock(cfg, now, args)
 
 
-def _run_real(cfg, market, now):
+def _run_real(cfg, now):
     token = os.environ.get("GH_TOKEN")
     search_remaining = None
     core_remaining = None
@@ -249,11 +270,13 @@ def _run_real(cfg, market, now):
     elif rows and cfg.skip_tier2:
         print("Tier2 深挖: 已跳过(--skip-tier2)")
 
+    market = None
     if rows:
         db_path = storage.resolve_db_path(cfg.db_path or None)
         conn = storage.connect(db_path)
         storage.init_db(conn)
         try:
+            market = _prepare_market(conn)
             pipeline.record_tier1(conn, rows, now, tier2_by_name=tier2_by_name)
             histories = pipeline.load_histories(conn, rows, now)
             for r in rows:
@@ -266,6 +289,8 @@ def _run_real(cfg, market, now):
             print(f"快照落库: {len(rows)} 条 → {db_path}; 有30d历史={n30} 无历史(冷启动代理)={len(rows) - n30}")
         finally:
             conn.close()
+    if market is None:
+        market = load_seed()
     rows = trend_score(rows, now)
     daily(rows, market, now, config=cfg)
     return 0
@@ -287,17 +312,11 @@ def main(argv=None):
         return rc
 
     now = datetime.now(timezone.utc)
-    # mock 默认用内存库,避免测试/演示触碰生产 DB;显式 --db 或环境变量时仍可用文件库
     if args.mock and not args.offline:
-        market = load_seed()
-        return _run_mock(cfg, market, now)
-
+        return _run_mock(cfg, now, args)
     if cfg.offline:
-        market = load_seed()
-        return _run_offline(cfg, market, now)
-
-    market = load_seed()
-    return _run_real(cfg, market, now)
+        return _run_offline(cfg, now, args)
+    return _run_real(cfg, now)
 
 
 if __name__ == "__main__":
