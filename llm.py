@@ -621,13 +621,55 @@ class MockLLMProvider(BaseProvider):
                           ensure_ascii=False)
 
 
-def get_provider(env=None, mock=False, cfg=None, urlopen_fn=None):
-    """按环境变量/配置选择 provider;无 key 返回 UnavailableProvider。"""
-    env = os.environ if env is None else env
-    cheap_model = env.get(ENV_CHEAP_MODEL) or getattr(cfg, "llm_cheap_model", None) or "gpt-4o-mini"
-    strong_model = env.get(ENV_STRONG_MODEL) or getattr(cfg, "llm_strong_model", None) or "gpt-4o"
-    if mock:
-        return MockLLMProvider(cheap_model=f"mock-{cheap_model}", strong_model=f"mock-{strong_model}")
+class MultiProviderHub(BaseProvider):
+    """LLM 底座:cheap/strong 可来自不同 OpenAI-compatible provider。
+
+    key 只是调用凭证;provider 由配置文件声明,key 从各自 api_key_env 读取。
+    """
+
+    name = "registry"
+
+    def __init__(self, endpoints, cheap_model, strong_model):
+        self.endpoints = endpoints      # {model_ref: (OpenAICompatibleProvider, actual_model)}
+        self.cheap_model = cheap_model  # 缓存/展示用的引用名,如 deepseek:deepseek-flash
+        self.strong_model = strong_model
+
+    def _route(self, model):
+        if model in self.endpoints:
+            return self.endpoints[model]
+        # 兜底:cheap/strong 引用名等价路由
+        if model == self.cheap_model and self.cheap_model in self.endpoints:
+            return self.endpoints[self.cheap_model]
+        if model == self.strong_model and self.strong_model in self.endpoints:
+            return self.endpoints[self.strong_model]
+        return None
+
+    def available(self):
+        cheap = self._route(self.cheap_model)
+        return bool(cheap) and cheap[0].available()
+
+    def status(self):
+        cheap = self._route(self.cheap_model)
+        strong = self._route(self.strong_model)
+        cheap_ok = bool(cheap) and cheap[0].available()
+        strong_ok = bool(strong) and strong[0].available()
+        if cheap_ok and strong_ok:
+            return "configured"
+        if cheap_ok:
+            return "partial_strong"
+        if strong_ok:
+            return "partial_cheap"
+        return "unavailable"
+
+    def chat(self, messages, model=None, temperature=0, timeout=None):
+        route = self._route(model)
+        if route is None:
+            raise LLMError(f"LLM 底座未配置 model 路由: {model}")
+        provider, actual_model = route
+        return provider.chat(messages, model=actual_model, temperature=temperature, timeout=timeout)
+
+
+def _legacy_provider(env, cfg, cheap_model, strong_model, urlopen_fn):
     api_key = env.get(ENV_API_KEY)
     if not api_key:
         return UnavailableProvider(cheap_model=cheap_model, strong_model=strong_model)
@@ -635,6 +677,69 @@ def get_provider(env=None, mock=False, cfg=None, urlopen_fn=None):
     timeout = getattr(cfg, "llm_timeout", 30) or 30
     return OpenAICompatibleProvider(api_key, api_base, cheap_model, strong_model,
                                     urlopen_fn=urlopen_fn, timeout=timeout)
+
+
+def _build_registry(env, cfg, specs, cheap_model, strong_model, urlopen_fn):
+    timeout = getattr(cfg, "llm_timeout", 30) or 30
+    providers = {}
+    for spec in specs:
+        if not isinstance(spec, dict) or not spec.get("name"):
+            raise LLMError("llm_providers 每项必须含 name")
+        name = str(spec["name"]).strip()
+        base_url = (spec.get("base_url") or "").rstrip("/")
+        models = spec.get("models") or {}
+        key = env.get(spec.get("api_key_env") or "") or env.get(ENV_API_KEY)
+        provider = OpenAICompatibleProvider(
+            key, base_url,
+            models.get("cheap") or cheap_model,
+            models.get("strong") or strong_model,
+            urlopen_fn=urlopen_fn, timeout=timeout)
+        provider.spec_name = name
+        providers[name] = provider
+
+    stage = getattr(cfg, "llm_stage", None) or {}
+
+    def resolve(ref, fallback_attr):
+        if not ref:
+            name, provider = next(iter(providers.items()))
+            return provider, getattr(provider, fallback_attr)
+        if ":" in ref:
+            pname, _, model = ref.partition(":")
+            pname = pname.strip()
+            model = model.strip()
+        else:
+            if len(providers) != 1:
+                raise LLMError(
+                    f"多 provider 需要显式 provider 前缀,如 'provider:model'(got {ref!r})")
+            pname, model = next(iter(providers)), ref.strip()
+        provider = providers.get(pname)
+        if provider is None:
+            raise LLMError(f"未知 LLM provider: {pname}")
+        return provider, model
+
+    cheap_p, cheap_m = resolve(stage.get("cheap"), "cheap_model")
+    strong_p, strong_m = resolve(stage.get("strong"), "strong_model")
+    cheap_ref = f"{cheap_p.spec_name}:{cheap_m}"
+    strong_ref = f"{strong_p.spec_name}:{strong_m}"
+    endpoints = {cheap_ref: (cheap_p, cheap_m), strong_ref: (strong_p, strong_m)}
+    return MultiProviderHub(endpoints, cheap_ref, strong_ref)
+
+
+def get_provider(env=None, mock=False, cfg=None, urlopen_fn=None):
+    """按环境变量/配置选择 provider;无 key 返回 UnavailableProvider。
+
+    - 未配置 llm_providers:沿用旧行为(单一 LLM_API_KEY/LLM_API_BASE)。
+    - 配置 llm_providers:构建多 provider 底座,cheap/strong 可路由到不同 provider。
+    """
+    env = os.environ if env is None else env
+    cheap_model = env.get(ENV_CHEAP_MODEL) or getattr(cfg, "llm_cheap_model", None) or "gpt-4o-mini"
+    strong_model = env.get(ENV_STRONG_MODEL) or getattr(cfg, "llm_strong_model", None) or "gpt-4o"
+    if mock:
+        return MockLLMProvider(cheap_model=f"mock-{cheap_model}", strong_model=f"mock-{strong_model}")
+    specs = getattr(cfg, "llm_providers", None) or []
+    if not specs:
+        return _legacy_provider(env, cfg, cheap_model, strong_model, urlopen_fn)
+    return _build_registry(env, cfg, specs, cheap_model, strong_model, urlopen_fn)
 
 
 def llm_status(provider):

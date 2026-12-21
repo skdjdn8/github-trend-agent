@@ -1,7 +1,7 @@
 """集中配置:默认值、配置文件(JSON)与环境变量覆盖。纯标准库。"""
 import json
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 
 # 保守默认值,均待真实数据校准(见 REPORT.md)
@@ -60,6 +60,11 @@ class AgentConfig:
     llm_strong_model: str = DEFAULT_LLM_STRONG_MODEL
     llm_max_retries: int = DEFAULT_LLM_MAX_RETRIES
     llm_timeout: int = DEFAULT_LLM_TIMEOUT
+    # LLM 底座:多 provider(OpenAI-compatible)与 stage 路由。
+    # llm_providers: [{"name","base_url","api_key_env","models":{"cheap","strong"}}]
+    # llm_stage: {"cheap": "provider:model", "strong": "provider:model"}
+    llm_providers: list = field(default_factory=list)
+    llm_stage: dict = field(default_factory=dict)
     # M3: 画像/飞轮/校准/调度
     explore_budget_default: int = DEFAULT_EXPLORE_BUDGET_DEFAULT
     flywheel_window_days: int = DEFAULT_FLYWHEEL_WINDOW_DAYS
@@ -126,6 +131,13 @@ def load_config(config_path=None, env=None):
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("配置文件必须是 JSON 对象")
+        # 允许用可读的嵌套 "llm" 段声明 providers/stage,归一化为顶层字段
+        if isinstance(data.get("llm"), dict):
+            llm = data.pop("llm")
+            if "providers" in llm:
+                data["llm_providers"] = llm["providers"]
+            if "stage" in llm:
+                data["llm_stage"] = llm["stage"]
         valid = {f.name for f in fields(AgentConfig)}
         for k, v in data.items():
             if k not in valid:

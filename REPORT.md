@@ -559,3 +559,28 @@ Ran 190 tests ... OK
 3. 真实用户反馈(👍👎/star/dwell)与人工周报复核。
 4. Windows 任务计划程序注册与长期 `--loop` 运行。
 5. 是否让程序兼容 `DeepSeek`/`DEEPSEEK_API_KEY` 等已有变量名;当前只读取 `LLM_API_KEY`。
+
+# GitHub 趋势 Agent — 迭代报告 #8(LLM 底座:多 provider / 多 key 自由切换)
+
+## 一、LLM 底座
+
+1. `config.AgentConfig` 新增 `llm_providers`(provider 列表)与 `llm_stage`(cheap/strong 路由);`--config` 支持可读的嵌套 `llm` 段。
+2. `llm.py` 新增 `MultiProviderHub`:cheap/strong 可路由到不同 provider;`chat()` 按 model 引用路由。`api_key_env` 声明 key 从哪个环境变量读取(缺省回退 `LLM_API_KEY`)。
+3. 未配置 `llm_providers` 时完全回退旧行为;mock/offline 不变。
+4. 新增 `test_llm_providers.py`(5 条:跨 provider 路由 / 裸模型 / 多 provider 前缀校验 / 缺 key / 旧行为)。总测试 190→195。
+5. 提供 `llm_providers.example.json`。
+
+## 二、剩余工程缺口的解决路线
+
+| 缺口 | 工程方案 | 需要输入 |
+|---|---|---|
+| 真实 `GH_TOKEN` / GraphQL | 已有 `tier1_graphql` 与 scheduler token 分支;补 `--doctor` 就绪检查 + rate-limit 预检;用 token 跑 `--top-n` 实测分页/限流 | `GH_TOKEN` |
+| 真实 JD / adoption 源 | dependents 走 GitHub dependents REST(token 分页)+ 可选 libraries.io;JD 用可插拔 `JobMarketSource`(真实数据需招聘 API key 或抓取口径);再校准 adoption 门槛 | `GH_TOKEN` 或 `LIBRARIES_IO_API_KEY` |
+| 真实反馈 / 人工复核 | 已有 `--feedback` / `--import-feedback`;加 `--review` 交互式复核或最小 web 端;真实 labels 再跑校准 | 用户操作 |
+| 长期调度 | `scheduler --loop` + `windows_scheduler_register.ps1` 手动注册;补健康检查 | 用户注册 |
+| 多模型自由切换 | 本迭代 LLM 底座已解决 | 各 provider key |
+
+## 三、证据
+
+- `python -W ignore -m unittest -q` → `Ran 195 tests ... OK`。
+- 代码与文档提交:`feat(llm): multi-provider base layer + example + docs`(见 git log)。

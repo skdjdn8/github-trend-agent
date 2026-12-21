@@ -108,14 +108,41 @@ python main.py --top-n 20 --window-days 90
 - **mock 模式**:`--offline` / `--offline-m3` 使用确定性 `MockLLMProvider`;`--daily --llm-mock` 也可显式启用。
   mock 输出在 `tech_stack`/`reason`/`unverified_flags`/报告 `llm_status=mock` 中明确标记,**不代表真实 LLM 判断**。
 - **缓存**:`llm_cache` 表。相同 key 复用强模型结果(状态 `cached`);任一要素变化即失效重判。
-- **DeepSeek 示例(本次真实验证模型)**:设置 `LLM_API_KEY`、`LLM_API_BASE=https://api.deepseek.com/v1`、
-  `LLM_CHEAP_MODEL=deepseek-flash`、`LLM_STRONG_MODEL=deepseek-v4-pro`。本项目只读取 `LLM_API_KEY`,
-  不会自动读取其他名称的用户变量(如 `DeepSeek` / `DEEPSEEK_API_KEY`);若 key 存在别处,请在启动进程内映射,
-  不要把 key 写入文件或日志。
+- **DeepSeek 示例(本次真实验证模型)**:可直接用旧方式设置 `LLM_API_KEY` + `LLM_API_BASE` + `LLM_CHEAP_MODEL` +
+  `LLM_STRONG_MODEL`,或改用下方「LLM 底座」把 provider 与 key 变量一起声明;key 不要写入文件或日志。
 - **真实验证(迭代 #7)**:匿名真实扫描 4 个候选(gate:unknown=2/pass=2)成功落 `scores=4` 并自动生成 v5 daily;
   随后在同一真实 DB 上用 DeepSeek `deepseek-flash` → `deepseek-v4-pro` 重生成 daily,strong 评判 2/2 通过严格校验
   (quality=44/38,verdict=no,errors=[]);早期用 `deepseek-chat` 做 strong 时因 quality 公式不一致被校验拒绝,
   保留严格校验、未绕过。
+
+### LLM 底座(多 provider,自由切换 key/model)
+
+key 只是调用凭证:用一个 JSON 声明多个 OpenAI-compatible provider,`cheap`/`strong` 可以来自不同厂商、不同 key。
+参考 [llm_providers.example.json](llm_providers.example.json),结构如下:
+
+```json
+{
+  "llm": {
+    "providers": [
+      {"name": "deepseek", "base_url": "https://api.deepseek.com/v1", "api_key_env": "DeepSeek",
+       "models": {"cheap": "deepseek-flash", "strong": "deepseek-v4-pro"}},
+      {"name": "openai", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY",
+       "models": {"cheap": "gpt-4o-mini", "strong": "gpt-4o"}},
+      {"name": "local", "base_url": "http://127.0.0.1:8000/v1", "api_key_env": "LOCAL_LLM_API_KEY",
+       "models": {"cheap": "local-model", "strong": "local-model"}}
+    ],
+    "stage": {"cheap": "deepseek:deepseek-flash", "strong": "deepseek:deepseek-v4-pro"}
+  }
+}
+```
+
+- `api_key_env`:该 provider 的 key 从哪个环境变量读取(缺省回退 `LLM_API_KEY`)。你的 DeepSeek key 若存在用户变量
+  `DeepSeek`,把 `api_key_env` 写成 `"DeepSeek"` 即可,无需改名或复制。
+- `stage`:`cheap`/`strong` 用哪个 `provider:model`;两者可以跨 provider(例如便宜走本地/DeepSeek,强判走另一个)。
+- 单 provider 时 `stage` 可以省略 provider 前缀,直接写模型名。
+- 用法:`python main.py --config llm_providers.example.json ...`;所有入口(daily/weekly/scheduler/real scan)
+  都走同一个 `llm.get_provider`。
+- 兼容性:不写 `llm_providers` 时,行为与旧版完全一致(单一 `LLM_API_KEY`/`LLM_API_BASE`)。
 
 ## 反馈/标签采集(M3 ①)
 
