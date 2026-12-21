@@ -584,3 +584,44 @@ Ran 190 tests ... OK
 
 - `python -W ignore -m unittest -q` → `Ran 195 tests ... OK`。
 - 代码与文档提交:`feat(llm): multi-provider base layer + example + docs`(见 git log)。
+
+# GitHub 趋势 Agent — 迭代报告 #9(真实 token 联调 + doctor/review + Windows 定时任务)
+
+## 一、好的点
+
+1. **`--doctor` 就绪检查已落地。** `doctor.py` + `main.py --doctor`:检查 GH token/rate limit、LLM 底座各 endpoint 可用性、adoption adapter、DB、调度配置;不打印任何密钥(测试断言 key 不出现在报告/输出)。
+2. **GitHub dependents 适配器已落地。** `GitHubDependentsAdapter`;优先级 libraries.io(`LIBRARIES_IO_API_KEY`)> github_html(`GH_TOKEN`)> unavailable;抓 network/dependents 页解析 "N Repositories" 计数(另留 Used by 兜底),解析失败返回 None,不伪造 0;真实实现是近似值,GitHub 没有公开 REST 给出 dependents 数。
+3. **`--review` 人工复核已落地。** `review.py` + `main.py --review`:按 trend_score 列当日候选,输入 up/down/star/s/q,写 labels(source=manual_review);支持 EOF/退出;有测试。
+4. **Windows 定时任务已注册。** `windows_scheduler_register.ps1` 改用 `Register-ScheduledTask`,默认 `--config llm_providers.json`;本机已注册 `TrendAgent-Daily`(每天 09:00)与 `TrendAgent-Weekly`(周日 10:00),状态 `Ready`,RunAs 当前用户 Interactive。
+5. **真实 token 联调通过。** 用户环境变量 `GH_TOKEN`(User scope)实测:`auth=token`(Search 30/30,Core 5000/5000),T0 9 查询、Tier1 GraphQL 4/4 成功 0 错误、Tier2 dependents 适配器 `github_html(已配置)`;真实 DeepSeek 通过 `llm_providers.json`(`api_key_env=DeepSeek`)调用,strong 2/2 `weak_yes`,quality=52/52,cheap 2/2 ok。
+6. **真实 LLM 超时修复。** 首次 token 扫描 strong 报 "The read operation timed out"(默认 `llm_timeout=30s`,v4-pro 强判更慢);在 `llm_providers.json` 设 `llm_timeout=120` 后通过。这是真实联调发现的有效修正。
+7. **测试 195→204。** 新增 `test_adapters.py`(5)、`test_doctor.py`(2)、`test_review.py`(2);全量 204 条 OK,全部 mock/临时 DB。
+
+## 二、问题与取舍
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| GitHub dependents 数据 | HTML 抓取为近似;libraries.io 优先 | GitHub 无公开 REST;解析失败=missing,不伪造 |
+| dependents 真实结果 | 4 repo 中 2 个解析为 0,2 个仍 missing | 页面/仓库差异;如实标记,不用 0 补 missing |
+| doctor 是否调用 schtasks | 不调用,只报告脚本/配置 | 就绪检查不应有系统副作用 |
+| review 形态 | CLI 交互,不做 web | 纯标准库、可脚本化/可测试 |
+| Scheduled Task 身份 | 当前用户 Interactive | 无需保存密码;限制:需登录才运行 |
+| LLM timeout | `llm_providers.json` 设 120 | 强模型真实响应 >30s |
+
+### 仍未验证 / 阻塞 / 风险(如实标明)
+
+1. **权威 adoption 数据源仍缺**:libraries.io key 未配置;`github_html` 为近似页面解析,页结构变更/部分仓库解析失败是已知风险,不能替代权威 dependents 计数。
+2. **真实 JD 提及数据源仍缺**:需招聘 API key/抓取口径;本轮未实现真实 JD 适配器。
+3. **真实用户反馈样本仍缺**:`--review` 已可录入真实标签,但本轮未用真实用户操作跑完整反馈/校准闭环;现有 labels 仍多为 fixture。
+4. **无人值守调度未验证**:本机任务以当前用户 Interactive 身份运行,登录才触发;长期运行/失败报警未验证。任务动作未加 `--db`,使用默认 DB。
+5. **真实 LLM 样本小**:真实 pass 仅 2 个(4 候选),未覆盖真实校准启用+few-shot 的真实 prompt;成本/稳定性未知。
+6. **真实 GraphQL 分页/大规模限流未压测**:4 repo 已验证;`--top-n` 放大后的分页/错误率未测。
+
+## 三、验收证据
+
+- 测试:```python -W ignore -m unittest -q``` → `Ran 204 tests ... OK`。
+- `--doctor`(真实 env,不打印密钥):`token: configured`、`core: remaining=5000/5000`、`search: remaining=30/30`、`[LLM] status=configured provider=registry`(deepseek:deepseek-flash / deepseek:deepseek-v4-pro available)、`[Adoption] adapter=github_html configured=True`、`[DB] status=ok`。
+- 真实 token 扫描:`auth=token`,Tier1 GraphQL 成功 4/4,错误 0;Tier2 dependents=github_html;真实 DeepSeek strong 2/2 weak_yes quality=52/52;`llm_cache` model 为 `deepseek:deepseek-flash` / `deepseek:deepseek-v4-pro`。
+- 生效配置:`llm_providers.json`(`api_key_env=DeepSeek`, `llm_timeout=120`)。
+- 定时任务:`TrendAgent-Daily` / `TrendAgent-Weekly` 状态 Ready,RunAs `32787`,LogonType `Interactive`,RunLevel `Limited`。
+- 证据目录:`C:\Users\32787\Downloads\real-token-check2-20261221-220541`(真实 token + 依赖方 + 真实 LLM 成功);`C:\Users\32787\Downloads\real-token-check-20261221-215636`(首次超时对照)。

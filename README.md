@@ -5,9 +5,10 @@
 纯标准库、零第三方依赖;不联网也能用 `--offline` / `--offline-m3` 跑通完整闭环(含 mock LLM、缓存、探索池、关注池、反馈、画像、飞轮、校准、调度)。
 
 > **诚实边界**:所有离线 fixture / mock LLM 输出均明确标记(`offline_fixture` / `mock`),不代表真实用户反馈、
-> 真实 LLM 判断或真实采用数据。2026-12-21 已用 DeepSeek(`deepseek-flash` cheap / `deepseek-v4-pro` strong)
-> 对真实 GitHub 匿名抓取结果完成真实两级 LLM 校验;真实路径持久化与调度修复见 `REPORT.md` 迭代 #7。
-> 但当前仍无 `GH_TOKEN`,token/GraphQL 路径、真实 JD/adoption 数据源、真实用户反馈与人工复核未验证。
+> 真实 LLM 判断或真实采用数据。2026-12-21 已用真实 `GH_TOKEN`(Token 路径 Tier1 GraphQL 4/4)与 DeepSeek
+> (`deepseek-flash` cheap / `deepseek-v4-pro` strong)完成真实两级 LLM + 真实数据验证;多 provider 底座、
+> 真实路径持久化、`--doctor`、`--review`、Windows 定时任务见 `REPORT.md` 迭代 #7/#8/#9。
+> 仍缺权威 adoption 数据源(libraries.io)、真实 JD 提及数据源、真实用户反馈/人工复核样本。
 
 ## 运行
 
@@ -32,6 +33,12 @@ python main.py --top-n 20 --window-days 90
 # 6) 真实数据(带 token:GraphQL 批量 Tier1)
 #    Windows: set GH_TOKEN=ghp_xxx && python main.py
 #    bash:    export GH_TOKEN=ghp_xxx && python main.py
+
+# 7) 就绪检查(不打印密钥;检查 GH/LLM/adoption/DB/调度)
+python main.py --doctor --config llm_providers.json
+
+# 8) 人工复核(交互式:up/down/star/s/q;写 labels,source=manual_review)
+python main.py --review --config llm_providers.json --db data/trend_agent.db --date 2026-12-21
 ```
 
 ## 常用参数
@@ -46,6 +53,8 @@ python main.py --top-n 20 --window-days 90
 | `--date YYYY-MM-DD` | 指定日期(默认今天 UTC;用于 daily/weekly/关注池/探索池/反馈/飞轮) |
 | `--report-dir DIR` | 报告输出目录(默认 `logs/reports`;也可用 `TREND_AGENT_REPORT_DIR`) |
 | `--llm-mock` | 使用确定性 mock LLM(离线测试用;输出明确标记 mock,不冒充真实 LLM) |
+| `--doctor` | 就绪检查(凭据/数据源/DB/调度),不打印任何密钥 |
+| `--review` / `--review-top N` | 交互式人工复核当日候选(写 labels,source=manual_review;默认前 10 个) |
 | `--daily-new N` / `--daily-familiar N` / `--daily-explore N` | daily 配额覆盖(默认 5 / 3 / 2) |
 | `--db PATH` | SQLite 路径;默认 `data/trend_agent.db`(可用 `TREND_AGENT_DB` 覆盖);`data/` 已忽略 |
 | `--top-n N` | Tier1 元数据候选上限(默认 40) |
@@ -143,6 +152,8 @@ key 只是调用凭证:用一个 JSON 声明多个 OpenAI-compatible provider,`c
 - 用法:`python main.py --config llm_providers.example.json ...`;所有入口(daily/weekly/scheduler/real scan)
   都走同一个 `llm.get_provider`。
 - 兼容性:不写 `llm_providers` 时,行为与旧版完全一致(单一 `LLM_API_KEY`/`LLM_API_BASE`)。
+- 当前生效配置:[llm_providers.json](llm_providers.json)(`api_key_env=DeepSeek`,`llm_timeout=120`);
+  强模型(如 deepseek-v4-pro)响应可能 >30s,建议 `llm_timeout` 设 120,否则会报读超时。
 
 ## 反馈/标签采集(M3 ①)
 
@@ -230,6 +241,8 @@ key 只是调用凭证:用一个 JSON 声明多个 OpenAI-compatible provider,`c
 - 模块:`scheduler.py`(独立 CLI,也可用 `main.py --scheduler-*` 等价入口)。
 - 默认:每日任务 `scheduler_daily_time=09:00`;每周日任务 `scheduler_weekly_day=sun` + `scheduler_weekly_time=10:00`
   (本地时间,可用 `--config` / 环境变量覆盖)。
+- 本机已注册 Windows 任务 `TrendAgent-Daily`(每天 09:00)与 `TrendAgent-Weekly`(每周日 10:00),
+  动作:`python scheduler.py --run-due --config llm_providers.json`;当前以用户 Interactive 身份运行(需登录)。
 - 任务内容:
   - `daily`(每日):按模式执行每日抓取/评分与 daily 报告;随后触发 `flywheel`。
     - `cfg.offline`(或 `scheduler.py --offline`):明确标记的 offline fixture + mock LLM 全链路(需文件 DB);
@@ -255,14 +268,14 @@ key 只是调用凭证:用一个 JSON 声明多个 OpenAI-compatible provider,`c
   python scheduler.py --loop --interval 60 --db data/trend_agent.db
   ```
 
-### Windows 任务计划程序(手动注册,不自动执行)
+### Windows 任务计划程序
 
-仓库提供示例脚本 `windows_scheduler_register.ps1`(**不会自动运行**,是否注册由用户决定):
+仓库提供 `windows_scheduler_register.ps1`(使用 `Register-ScheduledTask`;默认带 `--config llm_providers.json`):
 
 ```powershell
-# 先 DryRun 查看将执行的 schtasks 命令(不创建任务)
+# 先 DryRun 查看将执行的命令(不创建任务)
 powershell -ExecutionPolicy Bypass -File .\windows_scheduler_register.ps1 -DryRun
-# 确认后手动注册(创建 TrendAgent-Daily / TrendAgent-Weekly 两个任务,均调用 scheduler.py --run-due)
+# 注册/更新 TrendAgent-Daily / TrendAgent-Weekly 两个任务
 powershell -ExecutionPolicy Bypass -File .\windows_scheduler_register.ps1
 ```
 
@@ -270,13 +283,14 @@ powershell -ExecutionPolicy Bypass -File .\windows_scheduler_register.ps1
 
 ```bat
 schtasks /Create /F /SC DAILY /ST 09:00 /TN "TrendAgent-Daily" ^
-  /TR "cmd /c cd /d C:\Users\32787\github-trend-agent && python scheduler.py --run-due >> logs\scheduler_task.log 2>&1"
+  /TR "cmd /c cd /d C:\Users\32787\github-trend-agent && python scheduler.py --run-due --config llm_providers.json >> logs\scheduler_task.log 2>&1"
 schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
-  /TR "cmd /c cd /d C:\Users\32787\github-trend-agent && python scheduler.py --run-due >> logs\scheduler_task.log 2>&1"
+  /TR "cmd /c cd /d C:\Users\32787\github-trend-agent && python scheduler.py --run-due --config llm_providers.json >> logs\scheduler_task.log 2>&1"
 ```
 
 - 删除任务:`schtasks /Delete /TN "TrendAgent-Daily" /F`、`schtasks /Delete /TN "TrendAgent-Weekly" /F`。
-- 未配置 `GH_TOKEN` / `LLM_API_KEY` 时调度路径会优雅降级并如实记录到 `runs` 与日志,不会伪造数据。
+- 当前用户 Interactive 任务只在登录时运行;无人值守需另行配置凭据(S4U/密码)。
+- 未配置 `GH_TOKEN` / LLM key 时调度路径会优雅降级并如实记录到 `runs` 与日志,不会伪造数据。
 
 ## daily(v5 四栏)与 weekly
 
@@ -323,7 +337,10 @@ schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
 - `flywheel.py`:晋升/降级/淘汰 + 探索预算调整 + 审计事件 + dry-run。
 - `calibration.py`:离线校准权重/few-shot、启用/回退、缓存版本。
 - `scheduler.py`:每日/每周调度、due/幂等/日志/降级、`--run-now`/`--run-due`/`--loop`。
-- `windows_scheduler_register.ps1`:Windows 任务计划程序示例注册脚本(需手动运行,不自动注册)。
+- `windows_scheduler_register.ps1`:Windows 任务计划注册脚本(Register-ScheduledTask,默认带 llm 配置)。
+- `doctor.py`:就绪检查(凭据/数据源/DB/调度;不打印密钥)。
+- `review.py`:交互式人工复核(写 labels,source=manual_review)。
+- `llm_providers.json` / `llm_providers.example.json`:LLM 底座当前/示例配置。
 - `offline.py` + `offline_fixtures.py`:离线端到端(`--offline`)与 M3 最终离线闭环(`--offline-m3`)。
 - `main.py`:CLI 编排与旧 API 兼容包装。
 
@@ -335,6 +352,9 @@ schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
   `declining` 无采用→`fail`;栈缺失或 `updated_at` 过期(>30d)→`unknown`。
 - adoption:`dependents ≥ adoption_min_dependents` 或 `downloads ≥ adoption_min_downloads` → `pass`。
   默认 10 / 1000 为保守占位,尚未用真实数据校准。
+- adoption 数据源:`adapters.py` 优先级 libraries.io(`LIBRARIES_IO_API_KEY`) > GitHub dependents 页 HTML
+  (`GH_TOKEN`,`source=github_html`,approximate) > unavailable。GitHub 没有公开 REST 给出 dependents 数量,
+  故 `github_html` 只是近似值;权威计数仍建议 libraries.io。解析失败返回 None,不伪造 0。
 - 缺失数据为 `None`(不伪造 0),`None` 不满足 adoption 门槛。
 
 ## trend_score 缺失/边界口径
@@ -357,8 +377,9 @@ fixture → 评分 → mock LLM → day0 daily/weekly → 反馈 fixture(`source
 
 ## 边界与未验证项
 
-- 已做真实 LLM 验证(2026-12-21,DeepSeek)与真实匿名 GitHub 抓取;真实路径的 scores/gate 持久化与
-  scheduler token 分支的 daily 生成已补齐。仍无 `GH_TOKEN`:token/GraphQL 分支、Tier1 GraphQL 分页/限流
-  未验证;真实 JD/adoption 数据源、真实用户反馈与人工复核也未验证。
+- 已做真实 LLM 验证(2026-12-21,DeepSeek)与真实 GitHub token 抓取:token 路径(Tier1 GraphQL 4/4)已验证;
+  真实路径 scores/gate 持久化、scheduler token 分支 daily、LLM 底座、`--doctor`、`--review`、Windows 定时任务已补齐。
+- 仍缺:真实 JD 提及数据源;权威 adoption 数据源(libraries.io 或 GitHub 端点口径);真实用户反馈/人工复核样本
+  (labels 目前仍是 fixture);长期无人值守调度(Scheduled Task 以当前用户 Interactive 运行,需登录)。
 - 画像/校准基于本地少量 labels(离线闭环为 fixture),**不是真实大样本画像**,校准权重可能过拟合,默认不启用。
-- 调度器不自动注册系统任务;Windows 脚本与命令需用户手动执行。
+- Windows 定时任务由 `windows_scheduler_register.ps1` 注册(本机 2026-12-21 已注册 Daily/Weekly)。
