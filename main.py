@@ -9,7 +9,7 @@ GitHub 趋势 Agent —— MVP 骨架(v2)
   真实(未认证,有速率限制): python main.py [--top-n 20]
   真实(带 token):          set GH_TOKEN=xxx && python main.py
 """
-import os, sys, json, time, argparse, urllib.request, urllib.parse, urllib.error
+import os, re, sys, json, time, argparse, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 
 # ---------------- 阈值 / 分桶(均待真实数据校准) ----------------
@@ -36,8 +36,18 @@ def age_bucket(created_at, now):
 def search_queries(now):
     d90 = (now - timedelta(days=90)).strftime("%Y-%m-%d")
     d7  = (now - timedelta(days=7)).strftime("%Y-%m-%d")
-    base = f"created:>={d90} pushed:>={d7} stars:>=200 is:fork:false -awesome -interview"
+    # fork 由 GitHub 搜索默认排除;awesome/interview 在客户端过滤,避免限定符语法差异导致空结果
+    base = f"created:>={d90} pushed:>={d7} stars:>=200"
     return [base, base + " language:Rust", base + " language:TypeScript"]
+
+EXCLUDE_RE = re.compile(r"\b(awesome|interview)\b", re.I)
+
+def is_excluded(it):
+    if it.get("fork"):
+        return True
+    hay = " ".join([it.get("full_name") or "", it.get("description") or "",
+                    " ".join(it.get("topics") or [])])
+    return bool(EXCLUDE_RE.search(hay))
 
 # ---------------- GitHub API ----------------
 class GhError(Exception):
@@ -103,8 +113,11 @@ def tier0_search(token, now):
     out, seen = [], set()
     for q in search_queries(now):
         url = "https://api.github.com/search/repositories?q=" + urllib.parse.quote(q) + "&sort=stars&per_page=30"
-        for it in gh_get(url, token).get("items", []):
-            if it["full_name"] in seen:
+        data = gh_get(url, token)
+        items = data.get("items", [])
+        print(f"T0 查询: total_count={data.get('total_count')} got={len(items)} q={q}")
+        for it in items:
+            if is_excluded(it) or it["full_name"] in seen:
                 continue
             seen.add(it["full_name"])
             out.append(it)

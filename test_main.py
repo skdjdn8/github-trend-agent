@@ -88,6 +88,20 @@ class TestRateLimit(unittest.TestCase):
         self.assertEqual(uo.call_count, 1)      # 限流不盲目重试
         self.assertEqual(sleeps, [])
 
+    def test_tier0_search_filters_forks_and_excluded(self):
+        items = [
+            {"full_name": "a/awesome-rust", "description": "curated list", "fork": False},
+            {"full_name": "b/interview-prep", "description": "questions", "fork": False},
+            {"full_name": "c/forked-tool", "description": "tool", "fork": True},
+            {"full_name": "d/good-tool", "description": "a fast parser", "fork": False},
+        ]
+        resp = {"total_count": 4, "items": items}
+        out = io.StringIO()
+        with mock.patch.object(main, "gh_get", return_value=resp), redirect_stdout(out):
+            cands = main.tier0_search(None, NOW)
+        self.assertEqual([c["full_name"] for c in cands], ["d/good-tool"])
+        self.assertIn("total_count=4", out.getvalue())
+
     def test_tier0_search_propagates_rate_limit(self):
         err = make_http_error(403, "rate limit exceeded",
                               {"X-RateLimit-Remaining": "0"}, b'{"message":"API rate limit exceeded"}')
