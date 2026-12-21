@@ -34,6 +34,7 @@ import storage
 import tier2
 import tiers
 import watchlist
+import weekly
 from buckets import LANG_BUCKETS, age_bucket, lang_bucket
 from config import AgentConfig, load_config
 from github_api import GhError, gh_get, gh_rate_limit
@@ -301,6 +302,22 @@ def _run_daily(cfg, args):
         conn.close()
 
 
+def _run_weekly(cfg, args):
+    try:
+        date = _parse_cli_date(args.date)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    db_path = storage.resolve_db_path(args.db)
+    conn = _open_db(db_path)
+    try:
+        report = weekly.generate_weekly(conn, date, cfg=cfg, report_dir=cfg.report_dir)
+        weekly.print_weekly_report(report)
+        return 0
+    finally:
+        conn.close()
+
+
 def _run_real(cfg, now):
     token = os.environ.get("GH_TOKEN")
     search_remaining = None
@@ -417,8 +434,13 @@ def main(argv=None):
         return rc
 
     now = datetime.now(timezone.utc)
-    if args.daily and not args.offline:
-        return _run_daily(cfg, args)
+    if (args.daily or args.weekly) and not args.offline:
+        rc = 0
+        if args.daily:
+            rc = _run_daily(cfg, args)
+        if rc == 0 and args.weekly:
+            rc = _run_weekly(cfg, args)
+        return rc
     if args.mock and not args.offline:
         return _run_mock(cfg, now, args)
     if cfg.offline:
