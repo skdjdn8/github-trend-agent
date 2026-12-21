@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+import adapters
 import gate as gate_mod
 import github_api
 import metrics
@@ -26,6 +27,7 @@ import output
 import pipeline
 import scoring
 import storage
+import tier2
 import tiers
 from buckets import LANG_BUCKETS, age_bucket, lang_bucket
 from config import AgentConfig, load_config
@@ -171,11 +173,13 @@ def _run_offline(cfg, market, now):
 def _run_real(cfg, market, now):
     token = os.environ.get("GH_TOKEN")
     search_remaining = None
+    core_remaining = None
     try:
         res = gh_rate_limit(token)
         core = res.get("core", {})
         search = res.get("search", {})
         search_remaining = search.get("remaining")
+        core_remaining = core.get("remaining")
         print(f"限流预检: search remaining={search.get('remaining')}/{search.get('limit')} "
               f"reset={search.get('reset')} | core remaining={core.get('remaining')}/{core.get('limit')} "
               f"reset={core.get('reset')} | auth={'token' if token else 'anonymous'}")
@@ -220,14 +224,35 @@ def _run_real(cfg, market, now):
             else:
                 print(f"skip {err.get('full_name')}: {err.get('message')}", file=sys.stderr)
 
+    tier2_by_name = {}
+    if rows and not cfg.skip_tier2:
+        limit = min(len(rows), cfg.tier2_n)
+        adapter = adapters.get_dependents_adapter()
+        print(f"Tier2 深挖: 目标 {limit} 个 repo; dependents 适配器={adapter.name}"
+              f"({'已配置' if adapter.configured() else '未配置,优雅降级'})")
+        budget = cfg.tier2_budget_calls
+        if not budget and not token and core_remaining is not None:
+            budget = max(int(core_remaining) - 1, 0)      # 留 1 次余量,不突破匿名 core 额度
+        tier2_by_name = tier2.deep_dive_many(
+            [r["full_name"] for r in rows[:limit]], token, now, limit=limit,
+            dependents_adapter=adapter, budget_calls=budget)
+        missing_counts = {}
+        for d in tier2_by_name.values():
+            for f in d.get("missing", []):
+                missing_counts[f] = missing_counts.get(f, 0) + 1
+        print(f"Tier2 完成: {len(tier2_by_name)} 个 repo; 缺失字段计数={missing_counts}")
+    elif rows and cfg.skip_tier2:
+        print("Tier2 深挖: 已跳过(--skip-tier2)")
+
     if rows:
         db_path = storage.resolve_db_path(cfg.db_path or None)
         conn = storage.connect(db_path)
         storage.init_db(conn)
         try:
-            pipeline.record_tier1(conn, rows, now)
+            pipeline.record_tier1(conn, rows, now, tier2_by_name=tier2_by_name)
             histories = pipeline.load_histories(conn, rows, now)
             for r in rows:
+                r["tier2"] = tier2_by_name.get(r["full_name"])
                 h = histories.get(r["full_name"], {})
                 r["history"] = h
                 r["metrics"] = metrics.compute_velocity_metrics(
