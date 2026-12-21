@@ -20,12 +20,18 @@ def daily(rows, market, now=None, gate_fn=None, demand_fn=None):
     def show(title, items, n):
         print(f"\n== {title} ==")
         for r in sorted(items, key=lambda x: -x["pct"])[:n]:
+            score = r.get("trend_score")
+            score_txt = f" score={score:.3f}" if score is not None else ""
+            proxy_txt = " ·proxy(星/龄)" if r.get("is_proxy") else ""
             print(f"  {r['full_name']:<36} {r['lang'] or '-':<12} {r['bucket'][0]:<9} {r['bucket'][1]:<8} "
-                  f"pct={r['pct']:.2f} v={r['velocity']:.0f}/d forks={r['forks']}"
-                  f"{'·forks>=5' if r['fork_heavy'] else ''} demand={r['demand']}")
+                  f"pct={r['pct']:.2f} v={r['velocity']:.0f}/d{score_txt} forks={r['forks']}"
+                  f"{'·forks>=5' if r['fork_heavy'] else ''} demand={r['demand']}{proxy_txt}")
 
     show("新面孔(unknown · 尚无就业数据,仅趋势信号)【主角】", unk, 5)
     show("熟悉项(pass · 有就业信号)【配角】", pas, 3)
     show("探索池(fail · 非就业向,交飞轮)", fail, 3)
     print(f"\n统计: unknown={len(unk)} pass={len(pas)} fail={len(fail)}")
     print("结论: " + ("unknown 冒头 ✓" if unk else "unknown 为空 ✗ → gate/阈值/锚定源需校准"))
+    proxy_n = sum(1 for r in rows if r.get("is_proxy"))
+    if proxy_n:
+        print(f"注: {proxy_n} 条使用冷启动代理(星/龄,无 30d 快照),非真实 Δstars 增速")
