@@ -1,4 +1,5 @@
 """离线端到端 fixture:T0/Tier1/Tier2/历史快照,全部相对 now 生成,不联网。"""
+import hashlib
 from datetime import timedelta
 
 import tier2
@@ -105,6 +106,12 @@ def build(now):
         "legacy/php-cms": _t2(25, 5000, 15, 0.6, 25, 3, 4500, commits_30d=40, issues_total=18),
         "legacy/php-blog": _t2(2, 50, 2, 0.4, 60, 0, 600, commits_30d=8, issues_total=5),
     }
+    # LLM 缓存 key 所需元数据(README SHA / 最新 commit SHA):fixture 确定性生成
+    for name, d in tier2_by_name.items():
+        d["readme_sha"] = (hashlib.sha256((name + ":readme").encode()).hexdigest()
+                           if d.get("readme_chars") is not None else None)
+        d["latest_commit_sha"] = hashlib.sha256((name + ":commit").encode()).hexdigest()[:40]
+        d["missing_cache_meta"] = [f for f in ("readme_sha", "latest_commit_sha") if d.get(f) is None]
 
     # 历史快照(30/7/3 天前):部分 repo 有真历史,其余走冷启动代理
     history = {

@@ -11,6 +11,15 @@ DEFAULT_TIER2_N = 30
 DEFAULT_WINDOW_DAYS = 90
 DEFAULT_SEARCH_MAX_QUERIES = 10          # 未认证 Search 10/min
 AUTH_SEARCH_MAX_QUERIES = 30
+DEFAULT_DAILY_NEW_FACES = 5              # daily 新面孔(unknown)配额上限(4-5)
+DEFAULT_DAILY_FAMILIAR = 3               # daily 熟悉项(pass)配额上限(2-3)
+DEFAULT_DAILY_EXPLORE = 2                # daily 探索项配额上限(1-2)
+DEFAULT_LLM_API_BASE = "https://api.openai.com/v1"
+DEFAULT_LLM_CHEAP_MODEL = "gpt-4o-mini"
+DEFAULT_LLM_STRONG_MODEL = "gpt-4o"
+DEFAULT_LLM_MAX_RETRIES = 1
+DEFAULT_LLM_TIMEOUT = 30
+DEFAULT_REPORT_DIR = os.path.join("logs", "reports")
 
 
 @dataclass
@@ -25,6 +34,15 @@ class AgentConfig:
     search_max_queries: int = DEFAULT_SEARCH_MAX_QUERIES
     tier2_budget_calls: int = 0             # 0 表示不额外限制(仅由上层额度控制)
     db_path: str = ""
+    daily_new_faces: int = DEFAULT_DAILY_NEW_FACES
+    daily_familiar: int = DEFAULT_DAILY_FAMILIAR
+    daily_explore: int = DEFAULT_DAILY_EXPLORE
+    report_dir: str = DEFAULT_REPORT_DIR
+    llm_api_base: str = DEFAULT_LLM_API_BASE
+    llm_cheap_model: str = DEFAULT_LLM_CHEAP_MODEL
+    llm_strong_model: str = DEFAULT_LLM_STRONG_MODEL
+    llm_max_retries: int = DEFAULT_LLM_MAX_RETRIES
+    llm_timeout: int = DEFAULT_LLM_TIMEOUT
 
 
 _ENV_INT = {
@@ -34,6 +52,18 @@ _ENV_INT = {
     "TREND_AGENT_TIER2_N": "tier2_n",
     "TREND_AGENT_WINDOW_DAYS": "window_days",
     "TREND_AGENT_SEARCH_MAX_QUERIES": "search_max_queries",
+    "DAILY_NEW_FACES": "daily_new_faces",
+    "DAILY_FAMILIAR": "daily_familiar",
+    "DAILY_EXPLORE": "daily_explore",
+    "LLM_MAX_RETRIES": "llm_max_retries",
+    "LLM_TIMEOUT": "llm_timeout",
+}
+
+_ENV_STR = {
+    "LLM_API_BASE": "llm_api_base",
+    "LLM_CHEAP_MODEL": "llm_cheap_model",
+    "LLM_STRONG_MODEL": "llm_strong_model",
+    "TREND_AGENT_REPORT_DIR": "report_dir",
 }
 
 
@@ -67,6 +97,9 @@ def load_config(config_path=None, env=None):
     for env_key, attr in _ENV_INT.items():
         if env.get(env_key):
             setattr(cfg, attr, _coerce_int(env_key, env[env_key]))
+    for env_key, attr in _ENV_STR.items():
+        if env.get(env_key):
+            setattr(cfg, attr, env[env_key])
     if cfg.top_n < 0:
         raise ValueError("top_n 不能为负")
     if cfg.tier2_n < 0:
@@ -77,4 +110,10 @@ def load_config(config_path=None, env=None):
         raise ValueError("adoption 门槛不能为负")
     if cfg.search_max_queries < 1:
         raise ValueError("search_max_queries 必须 >= 1")
+    if cfg.daily_new_faces < 0 or cfg.daily_familiar < 0 or cfg.daily_explore < 0:
+        raise ValueError("daily 配额不能为负")
+    if cfg.llm_max_retries < 0:
+        raise ValueError("llm_max_retries 不能为负")
+    if cfg.llm_timeout < 1:
+        raise ValueError("llm_timeout 必须 >= 1")
     return cfg

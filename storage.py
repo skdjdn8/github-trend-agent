@@ -10,7 +10,7 @@ from datetime import date as date_cls, datetime, timedelta, timezone
 
 DEFAULT_DB_REL = os.path.join("data", "trend_agent.db")
 ENV_DB = "TREND_AGENT_DB"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # ---------------- schema ----------------
 _MIGRATION_V1 = """
@@ -126,7 +126,97 @@ CREATE INDEX IF NOT EXISTS idx_picks_date ON picks(date);
 CREATE INDEX IF NOT EXISTS idx_labels_repo_date ON labels(repo_id, date);
 """
 
-_MIGRATIONS = [(1, _MIGRATION_V1)]
+_MIGRATION_V2 = """
+CREATE TABLE IF NOT EXISTS llm_cache (
+    cache_key       TEXT PRIMARY KEY,
+    full_name       TEXT,
+    stage           TEXT NOT NULL,
+    prompt_version  TEXT,
+    model           TEXT,
+    provider        TEXT,
+    readme_sha      TEXT,
+    commit_sha      TEXT,
+    release_count   INTEGER,
+    result_json     TEXT NOT NULL,
+    created_at      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS llm_judgments (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id         INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    date            TEXT NOT NULL,
+    stage           TEXT NOT NULL,
+    status          TEXT,
+    cache_key       TEXT,
+    verdict         TEXT,
+    quality_score   REAL,
+    result_json     TEXT,
+    error           TEXT,
+    created_at      TEXT,
+    UNIQUE(repo_id, date, stage)
+);
+
+CREATE TABLE IF NOT EXISTS explore_pool (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id         INTEGER NOT NULL UNIQUE REFERENCES repos(id) ON DELETE CASCADE,
+    source          TEXT,
+    seed_rank       INTEGER,
+    added_at        TEXT,
+    drawn_at_cycle  INTEGER NOT NULL DEFAULT -1,
+    last_drawn_date TEXT,
+    draw_count      INTEGER NOT NULL DEFAULT 0,
+    active          INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS explore_state (
+    key             TEXT PRIMARY KEY,
+    value           TEXT
+);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+    repo_id         INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+    added_at        TEXT,
+    removed_at      TEXT,
+    note            TEXT,
+    source          TEXT,
+    active          INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS watchlist_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo_id         INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    date            TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    detail          TEXT,
+    created_at      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS watchlist_snapshots (
+    repo_id         INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    date            TEXT NOT NULL,
+    stars           INTEGER,
+    gate_result     TEXT,
+    trend_score     REAL,
+    PRIMARY KEY(repo_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS daily_reports (
+    date            TEXT PRIMARY KEY,
+    report_json     TEXT NOT NULL,
+    created_at      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS weekly_reports (
+    week            TEXT PRIMARY KEY,
+    report_json     TEXT NOT NULL,
+    created_at      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_judgments_date ON llm_judgments(date, stage);
+CREATE INDEX IF NOT EXISTS idx_watchlist_events_date ON watchlist_events(date);
+"""
+
+_MIGRATIONS = [(1, _MIGRATION_V1), (2, _MIGRATION_V2)]
 
 
 def resolve_db_path(cli_db=None, env=None, base_dir=None):
@@ -538,3 +628,77 @@ def record_run(conn, started_at, finished_at, mode, status, summary=None):
     )
     conn.commit()
     return int(cur.lastrowid)
+
+
+# ---------------- LLM cache / judgments ----------------
+def get_llm_cache(conn, cache_key):
+    row = conn.execute("SELECT * FROM llm_cache WHERE cache_key = ?", (cache_key,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["result"] = json.loads(d["result_json"])
+    except (TypeError, ValueError):
+        d["result"] = None
+    return d
+
+
+def put_llm_cache(conn, cache_key, result, stage, prompt_version, model, provider=None,
+                  full_name=None, readme_sha=None, commit_sha=None, release_count=None):
+    conn.execute(
+        "INSERT INTO llm_cache (cache_key, full_name, stage, prompt_version, model, provider, "
+        "readme_sha, commit_sha, release_count, result_json, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(cache_key) DO UPDATE SET result_json=excluded.result_json, "
+        "model=excluded.model, provider=excluded.provider, created_at=excluded.created_at",
+        (cache_key, full_name, stage, prompt_version, model, provider, readme_sha,
+         commit_sha, release_count, json.dumps(result, ensure_ascii=False), _utc_now_iso()),
+    )
+    conn.commit()
+
+
+def save_llm_judgment(conn, repo_id, date, stage, status, cache_key=None, verdict=None,
+                      quality_score=None, result=None, error=None):
+    conn.execute(
+        "INSERT INTO llm_judgments (repo_id, date, stage, status, cache_key, verdict, "
+        "quality_score, result_json, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(repo_id, date, stage) DO UPDATE SET status=excluded.status, "
+        "cache_key=excluded.cache_key, verdict=excluded.verdict, "
+        "quality_score=excluded.quality_score, result_json=excluded.result_json, "
+        "error=excluded.error, created_at=excluded.created_at",
+        (repo_id, _date_str(date), stage, status, cache_key, verdict, quality_score,
+         json.dumps(result, ensure_ascii=False) if result is not None else None,
+         error, _utc_now_iso()),
+    )
+    conn.commit()
+
+
+def list_llm_judgments(conn, date=None, stage=None):
+    sql = ("SELECT j.*, r.full_name FROM llm_judgments j JOIN repos r ON r.id = j.repo_id")
+    where, params = [], []
+    if date is not None:
+        where.append("j.date = ?")
+        params.append(_date_str(date))
+    if stage is not None:
+        where.append("j.stage = ?")
+        params.append(stage)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY j.repo_id, j.stage"
+    out = []
+    for r in conn.execute(sql, params).fetchall():
+        d = dict(r)
+        try:
+            d["result"] = json.loads(d["result_json"]) if d.get("result_json") else None
+        except (TypeError, ValueError):
+            d["result"] = None
+        out.append(d)
+    return out
+
+
+def count_llm_cache(conn, stage=None):
+    if stage is None:
+        row = conn.execute("SELECT COUNT(*) AS c FROM llm_cache").fetchone()
+    else:
+        row = conn.execute("SELECT COUNT(*) AS c FROM llm_cache WHERE stage = ?", (stage,)).fetchone()
+    return int(row["c"]) if row else 0

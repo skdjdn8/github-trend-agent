@@ -4,6 +4,7 @@
 所有网络函数支持注入 fetch(url, token) 以便离线 fixture 测试。
 """
 import base64
+import hashlib
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
@@ -16,6 +17,8 @@ TIER2_FIELDS = [
     "issue_response_hours", "release_count", "downloads", "readme_chars",
     "dependents",
 ]
+# 供 LLM 缓存 key 使用的元数据(缺失为 None,不参与 missing 展示口径之外的伪造)
+CACHE_META_FIELDS = ["readme_sha", "latest_commit_sha"]
 # 每个 repo 的 GitHub REST 调用数(contributors/commits/issues/releases/readme)
 GITHUB_CALLS_PER_REPO = 5
 
@@ -61,7 +64,10 @@ def fetch_commits(full_name, token, now, fetch=None, days=30):
         return _missing(err)
     if not isinstance(data, list):
         return _missing("unexpected commits payload")
-    return _ok(len(data))
+    latest_sha = None
+    if data and isinstance(data[0], dict):
+        latest_sha = data[0].get("sha")
+    return _ok(len(data), latest_commit_sha=latest_sha)
 
 
 def _parse_iso(value):
@@ -157,7 +163,8 @@ def fetch_readme(full_name, token, fetch=None, max_chars=20000):
         return _missing(f"readme 解码失败: {e}")
     text = raw[:max_chars]
     return {"status": "ok", "error": None, "readme_chars": len(raw),
-            "readme_excerpt": text[:500], "readme_encoding": data.get("encoding")}
+            "readme_excerpt": text[:500], "readme_encoding": data.get("encoding"),
+            "readme_sha": hashlib.sha256(raw.encode("utf-8")).hexdigest()}
 
 
 def deep_dive_repo(full_name, token, now, fetch=None, dependents_adapter=None):
@@ -188,6 +195,9 @@ def deep_dive_repo(full_name, token, now, fetch=None, dependents_adapter=None):
         "downloads": _v(releases, "downloads"),
         "readme_chars": _v(readme, "readme_chars"),
         "readme_excerpt": _v(readme, "readme_excerpt"),
+        "readme_sha": _v(readme, "readme_sha"),
+        "latest_commit_sha": (commits.get("latest_commit_sha")
+                              if isinstance(commits, dict) and commits.get("status") == "ok" else None),
         "dependents": dep.get("dependents"),
         "dependents_source": dep.get("source"),
     }
@@ -198,6 +208,7 @@ def deep_dive_repo(full_name, token, now, fetch=None, dependents_adapter=None):
     if dep.get("error"):
         errors["dependents"] = dep["error"]
     out["missing"] = [f for f in TIER2_FIELDS if out.get(f) is None]
+    out["missing_cache_meta"] = [f for f in CACHE_META_FIELDS if out.get(f) is None]
     out["errors"] = errors
     return out
 
