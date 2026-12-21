@@ -562,6 +562,8 @@ def _run_real(cfg, now):
         print("Tier2 深挖: 已跳过(--skip-tier2)")
 
     market = None
+    scored = []
+    date = now.strftime("%Y-%m-%d")
     if rows:
         db_path = storage.resolve_db_path(cfg.db_path or None)
         conn = storage.connect(db_path)
@@ -578,12 +580,33 @@ def _run_real(cfg, now):
                     r.get("stargazers_count") or 0, h)
             n30 = sum(1 for r in rows if (r.get("metrics") or {}).get("v30") is not None)
             print(f"快照落库: {len(rows)} 条 → {db_path}; 有30d历史={n30} 无历史(冷启动代理)={len(rows) - n30}")
+            cal_settings = calibration.active_settings(conn)
+            scored = scoring.trend_score(
+                rows, now,
+                weights=cal_settings["trend_weights"] if cal_settings["enabled"] else None)
+            # gate 路由由旧输出函数填充(route/gate_detail);先路由,再落库。
+            daily(scored, market, now, config=cfg)
+            persisted = pipeline.persist_scores(conn, scored, date)
+            print(f"v5 落库: scores={persisted}; weights_version={cal_settings['version']} "
+                  f"enabled={cal_settings['enabled']}")
         finally:
             conn.close()
     if market is None:
         market = load_seed()
-    rows = trend_score(rows, now)
-    daily(rows, market, now, config=cfg)
+    rows = scored
+    if not rows:
+        daily(rows, market, now, config=cfg)
+    if rows:
+        db_path = storage.resolve_db_path(cfg.db_path or None)
+        conn = storage.connect(db_path)
+        storage.init_db(conn)
+        try:
+            report = daily_report.generate_daily(
+                conn, date, cfg=cfg, market=market, report_dir=cfg.report_dir,
+                mock_llm=False)
+            daily_report.print_daily_report(report)
+        finally:
+            conn.close()
     return 0
 
 

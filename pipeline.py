@@ -54,3 +54,24 @@ def load_histories(conn, rows, now):
         if repo:
             out[r["full_name"]] = storage.load_repo_history(conn, repo["id"], date)
     return out
+
+
+def persist_scores(conn, scored, date):
+    """把 v5 评分/路由写到 scores,并回写 repos 的 trend_score/gate_result。
+
+    真实链路和离线链路共用,避免两条路径的持久化口径漂移。
+    返回实际写入的仓库数。
+    """
+    persisted = 0
+    for r in scored:
+        repo = storage.get_repo(conn, r["full_name"])
+        if not repo:
+            continue
+        storage.upsert_repo(conn, {
+            "full_name": r["full_name"],
+            "trend_score": r["trend_score"],
+            "gate_result": r["route"],
+        })
+        storage.write_score(conn, repo["id"], date, r)
+        persisted += 1
+    return persisted

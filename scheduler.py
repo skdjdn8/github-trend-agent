@@ -172,7 +172,22 @@ def run_daily_task(conn, db_path, now, cfg, log_path=None, offline_runner=None):
             finally:
                 cfg.db_path = prev_db
             status = "ok" if rc == 0 else "error"
-            detail = {"token": True, "rc": rc, "note": "真实 GitHub 抓取路径(GH_TOKEN 已配置)"}
+            detail = {"token": True, "rc": rc,
+                      "note": "真实 GitHub 抓取路径(GH_TOKEN 已配置)"}
+            if rc == 0:
+                rows = daily_report.load_rows_for_date(conn, date)
+                if rows:
+                    report = daily_report.generate_daily(
+                        conn, date, cfg=cfg, report_dir=cfg.report_dir,
+                        mock_llm=False)
+                    detail.update({
+                        "daily_replayed": report.get("replayed"),
+                        "llm_status": report.get("llm_status"),
+                        "stats": report.get("stats"),
+                        "daily_files": report.get("files"),
+                    })
+                else:
+                    detail["daily"] = "no_data_no_report"
         except Exception as e:
             status = "error"
             detail = {"error": f"{type(e).__name__}: {e}"}

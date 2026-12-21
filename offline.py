@@ -121,12 +121,7 @@ def run_offline(cfg, now, seed_data=None, seed_path=None):
         output.daily(scored, market, now, config=cfg)
 
         # ---- 落库:scores / repos 汇总(gate_result/trend_score) ----
-        for r in scored:
-            repo = storage.get_repo(conn, r["full_name"])
-            storage.upsert_repo(conn, {"full_name": r["full_name"],
-                                       "trend_score": r["trend_score"],
-                                       "gate_result": r["route"]})
-            storage.write_score(conn, repo["id"], date, r)
+        pipeline.persist_scores(conn, scored, date)
 
         # ---- M2b:关注池 fixture(明确标记 offline_fixture,非真实用户反馈) ----
         wl_added = None

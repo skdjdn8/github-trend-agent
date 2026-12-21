@@ -185,6 +185,29 @@ class SchedulerCase(unittest.TestCase):
         self.assertEqual(by_task["daily"]["status"], "ok")
         self.assertTrue(by_task["daily"]["detail"]["token"])
 
+    def test_token_path_generates_daily_from_scan_scores(self):
+        def fake_run_real(cfg, now):
+            # 真实抓取由网络完成;这里只模拟它落库后的 scores/gate。
+            seed_day(self.conn, DATE)
+            return 0
+
+        env = dict(os.environ)
+        env["GH_TOKEN"] = "fake-token-for-offline-test"
+        env.pop("LLM_API_KEY", None)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(main, "_run_real", side_effect=fake_run_real) as m:
+            res = scheduler.run_due(self.db, now=datetime(2026, 12, 21, 9, 5),
+                                    cfg=self.cfg, log_path=self.log_path)
+        self.assertEqual(m.call_count, 1)
+        by_task = {r["task"]: r for r in res["results"]}
+        detail = by_task["daily"]["detail"]
+        self.assertEqual(by_task["daily"]["status"], "ok")
+        self.assertTrue(detail["token"])
+        self.assertIn("stats", detail)
+        self.assertEqual(detail["llm_status"], "unavailable")
+        # 调度真实分支不能只扫描;必须留下可复用的 v5 daily。
+        self.assertIsNotNone(storage.get_daily_report(self.conn, DATE))
+
     def test_offline_mode_uses_explicit_offline_runner(self):
         calls = []
 
