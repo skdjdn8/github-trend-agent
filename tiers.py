@@ -1,10 +1,13 @@
-"""数据采集层:Tier0 查询集合/预算/桶配额选择(后续阶段加 Tier1 GraphQL 与 Tier2)。"""
+"""数据采集层:Tier0 查询集合/预算/桶配额选择、Tier1 GraphQL 批量 + REST 回退。"""
+import json
 import re
 import urllib.parse
 from datetime import timedelta
 
 import github_api
 from buckets import AGE_BUCKET_NAMES, LANG_BUCKET_NAMES, lang_bucket
+
+GRAPHQL_URL = "https://api.github.com/graphql"
 
 EXCLUDE_RE = re.compile(r"\b(awesome|interview)\b", re.I)
 
@@ -185,3 +188,146 @@ def select_candidates(candidates, n, now=None, min_per_lang_bucket=DEFAULT_MIN_P
 def tier1_meta(full_name, token, fetch=None):
     fetch = fetch or github_api.gh_get
     return fetch(f"https://api.github.com/repos/{full_name}", token)
+
+
+# ---------------- Tier1: GraphQL 批量元数据 ----------------
+_GRAPHQL_REPO_FIELDS = """
+    databaseId
+    nameWithOwner
+    description
+    url
+    createdAt
+    pushedAt
+    stargazerCount
+    forkCount
+    isFork
+    primaryLanguage { name }
+    licenseInfo { spdxId }
+    repositoryTopics(first: 20) { nodes { topic { name } } }
+"""
+
+
+def _chunks(seq, size):
+    size = max(int(size), 1)
+    for i in range(0, len(seq), size):
+        yield seq[i:i + size]
+
+
+def build_graphql_query(full_names):
+    """构造批量 repository(owner,name) 别名查询。返回 (query, alias_map)。"""
+    if not full_names:
+        raise ValueError("full_names 不能为空")
+    alias_map = {}
+    parts = []
+    for i, full in enumerate(full_names):
+        if not isinstance(full, str) or "/" not in full:
+            raise ValueError(f"非法 repo full_name: {full!r}")
+        owner, name = full.split("/", 1)
+        if not owner or not name:
+            raise ValueError(f"非法 repo full_name: {full!r}")
+        alias = f"r{i}"
+        alias_map[alias] = full
+        parts.append(
+            f"  {alias}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) "
+            f"{{{_GRAPHQL_REPO_FIELDS}  }}"
+        )
+    query = "query {\n" + "\n".join(parts) + "\n}"
+    return query, alias_map
+
+
+def _normalize_graphql_repo(node, fallback_full_name=None):
+    topics = []
+    rt = node.get("repositoryTopics")
+    if isinstance(rt, dict):
+        for n in rt.get("nodes") or []:
+            if isinstance(n, dict) and isinstance(n.get("topic"), dict):
+                t = n["topic"].get("name")
+                if t:
+                    topics.append(t)
+    lang = node.get("primaryLanguage")
+    license_info = node.get("licenseInfo")
+    return {
+        "id": node.get("databaseId"),
+        "full_name": node.get("nameWithOwner") or fallback_full_name,
+        "description": node.get("description"),
+        "html_url": node.get("url"),
+        "created_at": node.get("createdAt"),
+        "pushed_at": node.get("pushedAt"),
+        "stargazers_count": node.get("stargazerCount"),
+        "forks_count": node.get("forkCount"),
+        "fork": bool(node.get("isFork")),
+        "language": lang.get("name") if isinstance(lang, dict) else None,
+        "topics": topics,
+        "license": license_info.get("spdxId") if isinstance(license_info, dict) else None,
+        "_source": "graphql",
+    }
+
+
+def parse_graphql_response(payload, alias_map):
+    """解析 GraphQL 响应为 REST 同构字段。返回 {repos, errors};局部失败不丢整批。"""
+    repos, errors = [], []
+    if not isinstance(payload, dict):
+        return {"repos": repos,
+                "errors": [{"full_name": None, "message": "invalid graphql payload"}]}
+    for e in payload.get("errors") or []:
+        if isinstance(e, dict):
+            errors.append({"full_name": None, "message": e.get("message") or str(e),
+                           "path": e.get("path")})
+        else:
+            errors.append({"full_name": None, "message": str(e)})
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = {}
+    for alias, full_name in alias_map.items():
+        node = data.get(alias)
+        if not isinstance(node, dict):
+            errors.append({"full_name": full_name, "message": "missing in graphql response"})
+            continue
+        repos.append(_normalize_graphql_repo(node, fallback_full_name=full_name))
+    return {"repos": repos, "errors": errors}
+
+
+def tier1_graphql(full_names, token, post=None, batch_size=20):
+    """GraphQL 批量拉取 Tier1 元数据。post 可注入用于离线测试。"""
+    post = post or github_api.gh_post
+    repos, errors = [], []
+    for batch in _chunks(list(full_names), batch_size):
+        query, alias_map = build_graphql_query(batch)
+        payload = post(GRAPHQL_URL, token, {"query": query})
+        res = parse_graphql_response(payload, alias_map)
+        repos.extend(res["repos"])
+        errors.extend(res["errors"])
+    return {"repos": repos, "errors": errors}
+
+
+def tier1_rest(full_names, token, fetch=None, sleep_fn=None):
+    """REST 回退路径:逐 repo 拉取元数据;遇 core 限流立即中止。
+
+    fetch(full_name, token) -> repo dict;默认走 GitHub REST GET /repos/{full_name}。
+    """
+    if fetch is None:
+        def fetch(full, tk):
+            return github_api.gh_get(f"https://api.github.com/repos/{full}", tk)
+    repos, errors = [], []
+    for full in full_names:
+        try:
+            repos.append(fetch(full, token))
+            if sleep_fn:
+                sleep_fn(0.5)
+        except github_api.GhError as e:
+            errors.append({"full_name": full, "message": str(e), "status": e.status,
+                           "remaining": e.remaining})
+            if e.status in (403, 429) and e.remaining == "0":
+                errors.append({"full_name": None, "aborted": True,
+                               "message": "检测到 core 限流,中止 Tier1 剩余请求"})
+                break
+        except Exception as e:
+            errors.append({"full_name": full, "message": str(e)})
+    return {"repos": repos, "errors": errors}
+
+
+def tier1_fetch(full_names, token, post=None, fetch=None, sleep_fn=None, batch_size=20):
+    """有 token 走 GraphQL 批量;无 token 走 REST 回退。"""
+    if token:
+        return tier1_graphql(full_names, token, post=post, batch_size=batch_size)
+    return tier1_rest(full_names, token, fetch=fetch, sleep_fn=sleep_fn)

@@ -21,7 +21,9 @@ from datetime import datetime, timezone
 
 import gate as gate_mod
 import github_api
+import metrics
 import output
+import pipeline
 import scoring
 import storage
 import tiers
@@ -196,18 +198,44 @@ def _run_real(cfg, market, now):
     print(f"T0 候选: {len(cands)} 个,桶配额选择后 {len(selected)} 个,取前 {top_n} 个拉取元数据")
     if shortfalls:
         print(f"T0 桶配额未满(样本不足): {shortfalls}")
-    rows = []
-    for c in selected[:top_n]:
+    top_names = [c["full_name"] for c in selected[:top_n]]
+    rows = None
+    if token:
         try:
-            rows.append(tier1_meta(c["full_name"], token))
-            time.sleep(0.5)            # 尊重 60/hr 限流
+            res = tiers.tier1_graphql(top_names, token)
+            rows = res["repos"]
+            for err in res["errors"]:
+                if err.get("full_name"):
+                    print(f"skip {err['full_name']}: {err.get('message')}", file=sys.stderr)
+            print(f"Tier1 GraphQL 批量: 成功 {len(rows)} 个, 错误 {len(res['errors'])} 条")
         except GhError as e:
-            print(f"skip {c['full_name']}: {e}", file=sys.stderr)
-            if e.status in (403, 429) and e.remaining == "0":
-                print("检测到 core 限流,中止 Tier1 剩余请求", file=sys.stderr)
-                break
-        except Exception as e:
-            print(f"skip {c['full_name']}: {e}", file=sys.stderr)
+            print(f"Tier1 GraphQL 失败,回退 REST: {e}", file=sys.stderr)
+            rows = None
+    if rows is None:
+        res = tiers.tier1_rest(top_names, token, fetch=tier1_meta, sleep_fn=time.sleep)
+        rows = res["repos"]
+        for err in res["errors"]:
+            if err.get("aborted"):
+                print(err["message"], file=sys.stderr)
+            else:
+                print(f"skip {err.get('full_name')}: {err.get('message')}", file=sys.stderr)
+
+    if rows:
+        db_path = storage.resolve_db_path(cfg.db_path or None)
+        conn = storage.connect(db_path)
+        storage.init_db(conn)
+        try:
+            pipeline.record_tier1(conn, rows, now)
+            histories = pipeline.load_histories(conn, rows, now)
+            for r in rows:
+                h = histories.get(r["full_name"], {})
+                r["history"] = h
+                r["metrics"] = metrics.compute_velocity_metrics(
+                    r.get("stargazers_count") or 0, h)
+            n30 = sum(1 for r in rows if (r.get("metrics") or {}).get("v30") is not None)
+            print(f"快照落库: {len(rows)} 条 → {db_path}; 有30d历史={n30} 无历史(冷启动代理)={len(rows) - n30}")
+        finally:
+            conn.close()
     rows = trend_score(rows, now)
     daily(rows, market, now)
     return 0
@@ -222,6 +250,7 @@ def main(argv=None):
         print(f"配置错误: {e}", file=sys.stderr)
         return 2
     cfg = _apply_cli_config(cfg, args)
+    cfg.db_path = args.db or ""
 
     handled, rc = _handle_db_commands(args, cfg)
     if handled:
