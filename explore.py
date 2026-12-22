@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import storage
 
 STATE_CYCLE_KEY = "cycle"
+STATE_DRAW_KEY = "last_draw"
 
 
 def _utc_now_iso():
@@ -50,6 +51,26 @@ def _set_cycle(conn, cycle):
     conn.commit()
 
 
+def _get_last_draw(conn):
+    row = conn.execute("SELECT value FROM explore_state WHERE key = ?", (STATE_DRAW_KEY,)).fetchone()
+    if not row:
+        return None
+    try:
+        val = json.loads(row["value"])
+        return val if isinstance(val, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _set_last_draw(conn, date, items):
+    conn.execute(
+        "INSERT INTO explore_state (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (STATE_DRAW_KEY, json.dumps({"date": date, "items": items}, ensure_ascii=False)),
+    )
+    conn.commit()
+
+
 def add_repo(conn, full_name, source="manual", seed_rank=None, active=True):
     """加入探索池;重复注入幂等。返回 {"full_name", "added": bool}。"""
     if not full_name:
@@ -82,6 +103,9 @@ def seed_pool(conn, full_names, source="seed", reset=False):
         conn.execute("DELETE FROM explore_pool")
         conn.commit()
         _set_cycle(conn, 0)
+        # 同时清掉"上次抽取"状态,否则同日幂等会返回旧结果
+        conn.execute("DELETE FROM explore_state WHERE key = ?", (STATE_DRAW_KEY,))
+        conn.commit()
     added, seen = 0, set()
     for i, name in enumerate(full_names or []):
         if not name or name in seen:
@@ -184,6 +208,10 @@ def draw(conn, date=None, n=2, seed=None, exclude=None, pref_fn=None):
     n = max(int(n), 0)
     if n == 0:
         return []
+    # 幂等:同一天已抽过则直接返回上次结果,避免日报重生成时重复推进轮转
+    last = _get_last_draw(conn)
+    if last and last.get("date") == date:
+        return last.get("items") or []
     exclude = set(exclude or [])
     active = [it for it in list_pool(conn, active_only=True) if it["full_name"] not in exclude]
     if not active:
@@ -231,4 +259,5 @@ def draw(conn, date=None, n=2, seed=None, exclude=None, pref_fn=None):
             "source": it["source"],
         })
     conn.commit()
+    _set_last_draw(conn, date, out)
     return out

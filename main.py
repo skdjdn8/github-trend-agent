@@ -606,6 +606,8 @@ def _run_real(cfg, now):
         conn = storage.connect(db_path)
         storage.init_db(conn)
         try:
+            # 数据已更新:失效当日缓存日报,使其基于最新数据重新生成
+            storage.delete_daily_report(conn, date)
             report = daily_report.generate_daily(
                 conn, date, cfg=cfg, market=market, report_dir=cfg.report_dir,
                 mock_llm=False)

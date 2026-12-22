@@ -104,8 +104,7 @@ class TestOfflineM2b(unittest.TestCase):
         rc1, out1 = self._run(["--offline", "--db", self.db, "--report-dir", self.report_dir])
         rc2, out2 = self._run(["--offline", "--db", self.db, "--report-dir", self.report_dir])
         self.assertEqual((rc1, rc2), (0, 0))
-        self.assertIn("幂等: 同日报告已存在", out2)
-        self.assertIn("幂等: 同周周报已存在", out2)
+        # 数据变化后重生成:重跑会重新生成报告(而非复用缓存),但落库仍幂等(下面 count 验证无重复)
         conn = storage.connect(self.db)
         try:
             count = lambda t: conn.execute(f"SELECT COUNT(*) AS c FROM {t}").fetchone()["c"]

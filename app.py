@@ -24,6 +24,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +32,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger("trend_agent.web")
+
+_STARTED_AT = datetime.now(timezone.utc)
 
 import config
 import daily_report
@@ -48,6 +51,28 @@ REPORT_DIR_ENV = "TREND_AGENT_REPORT_DIR"
 
 def _db_path() -> str:
     return os.environ.get(DB_ENV) or storage.resolve_db_path(None)
+
+
+def _log_path() -> str:
+    """日志文件路径:与 DB 同目录,容器里在 /app/data(持久化),本地在 data/(已 gitignore)。"""
+    db = _db_path()
+    if db == ":memory:":
+        base = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(base, "logs", "backend.log")
+    return os.path.join(os.path.dirname(os.path.abspath(db)), "backend.log")
+
+
+def _setup_logging() -> None:
+    path = _log_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handler = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+
+
+_setup_logging()
 
 
 def _report_dir() -> str:
@@ -122,23 +147,43 @@ class FeedbackIn(BaseModel):
 
 @app.get("/healthz")
 def healthz():
-    """就绪检查:DB 是否可用 + 各表计数 + LLM 状态(不打印密钥)。"""
+    """就绪检查:DB 是否可用 + 各表计数 + 最近一次运行 + LLM 状态(不打印密钥)。"""
     conn = _conn()
     try:
         counts = {}
         for table in ("repos", "scores", "labels", "llm_judgments",
                       "daily_reports", "weekly_reports", "flywheel_events"):
             counts[table] = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+        last_run = conn.execute(
+            "SELECT mode, status, started_at FROM runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
         provider = llm.get_provider(env=os.environ, mock=False, cfg=_cfg())
         return {
             "status": "ok",
             "db_path": _db_path(),
+            "uptime_seconds": round((_now() - _STARTED_AT).total_seconds(), 1),
             "counts": counts,
+            "last_run": {
+                "mode": last_run["mode"], "status": last_run["status"],
+                "started_at": last_run["started_at"],
+            } if last_run else None,
             "llm_status": llm.llm_status(provider),
             "time": _now().isoformat(),
         }
     finally:
         conn.close()
+
+
+@app.get("/api/logs")
+def get_logs(lines: int = 100):
+    """返回后端日志的最后 N 行,便于排查问题。"""
+    lines = max(min(int(lines), 1000), 1)
+    path = _log_path()
+    if not os.path.exists(path):
+        return {"path": path, "lines": [], "total": 0, "note": "暂无日志文件"}
+    with open(path, encoding="utf-8", errors="replace") as f:
+        content = f.read().splitlines()
+    return {"path": path, "lines": content[-lines:], "total": len(content)}
 
 
 @app.get("/api/overview")

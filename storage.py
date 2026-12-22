@@ -759,3 +759,15 @@ def save_weekly_report(conn, week, report):
         (str(week), json.dumps(report, ensure_ascii=False), _utc_now_iso()),
     )
     conn.commit()
+
+
+def delete_daily_report(conn, date):
+    """删除某日缓存日报,使下次 generate_daily 重新生成(数据变化时失效缓存)。"""
+    conn.execute("DELETE FROM daily_reports WHERE date = ?", (_date_str(date),))
+    conn.commit()
+
+
+def delete_weekly_report(conn, week):
+    """删除某周缓存周报,使下次 generate_weekly 重新生成(数据变化时失效缓存)。"""
+    conn.execute("DELETE FROM weekly_reports WHERE week = ?", (str(week),))
+    conn.commit()

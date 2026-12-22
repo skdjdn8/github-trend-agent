@@ -123,6 +123,10 @@ def run_offline(cfg, now, seed_data=None, seed_path=None):
         # ---- 落库:scores / repos 汇总(gate_result/trend_score) ----
         pipeline.persist_scores(conn, scored, date)
 
+        # 数据已更新:失效当日/当周缓存报告,让它们基于最新数据重新生成
+        storage.delete_daily_report(conn, date)
+        storage.delete_weekly_report(conn, weekly.week_key(now))
+
         # ---- M2b:关注池 fixture(明确标记 offline_fixture,非真实用户反馈) ----
         wl_added = None
         if not watchlist.list_watchlist(conn):
