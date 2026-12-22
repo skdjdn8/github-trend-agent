@@ -354,7 +354,9 @@ schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
   默认 1 / 1000。两条腿对新仓库(<90d)行为不同(2026-12-22 实测 30 个真实 trending 仓库):
   - dependents(GitHub "Used by" 口径)新仓库≈0,分布 0/1-9/≥10 = 27/3/0,原阈值 10 不可达,已下调为 1
     ("至少一个真实依赖方");该腿对新仓库基本失效。
-  - downloads(release asset 下载求和)独立且活跃,≥1000 命中约 17/30(含疑似刷量样本),阈值仍需单独校准。
+  - downloads(release asset 下载求和)独立且活跃,呈双峰分布(实测 40 个:0 有 16 / 1-999 有 2 /
+    1000-9999 有 1 / ≥10000 有 21),阈值 1000 落在两峰空档、与 10000 几乎等价,保持 1000;
+    仅对发布二进制 release 的仓库有意义,且与 stars 一样可能被刷量污染。
   因此 gate 对新增仓库的 adoption 主要靠 downloads 腿,declining 的救生亦然。
 - adoption 数据源:`adapters.py` 用 GitHub dependents 页 HTML(`GH_TOKEN`,`source=github_html`,approximate);
   GitHub 没有公开 REST 给出 dependents 数量,故为近似值。原 libraries.io 适配器已于 2025 年移除(服务被

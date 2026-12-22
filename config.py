@@ -8,7 +8,11 @@ from datetime import datetime
 # adoption_min_dependents 已于 2026-12-22 重校:libraries.io 关停后改为 github_html("Used by
 # repositories")口径。实测 30 个真实 trending 仓库(created<=90d, stars 200..5000)中 0 个
 # dependents>=10(27 个为 0、3 个为 1-2),原默认 10 在新口径下不可达,故下调为 1
-# ("至少有一个真实依赖方")。downloads 仍为占位值,未用真实数据校准。
+# ("至少有一个真实依赖方")。
+# adoption_min_downloads 同日重校:实测 40 个真实 trending 仓库,downloads 呈双峰分布
+# (0 有 16 / 1-999 有 2 / 1000-9999 有 1 / >=10000 有 21),阈值 1000 落在两峰空档、与 10000
+# 几乎等价(仅差 1 个),故保持 1000 不变。注意:downloads 是 release asset 累计下载,只对发布
+# 二进制 release 的仓库有意义,且与 stars 一样可能被刷量污染。
 DEFAULT_ADOPTION_MIN_DEPENDENTS = 1
 DEFAULT_ADOPTION_MIN_DOWNLOADS = 1000
 DEFAULT_TOP_N = 40
