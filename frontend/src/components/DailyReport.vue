@@ -16,6 +16,9 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
 <template>
   <div class="card">
     <h2>今日推荐 <span class="muted">{{ daily.date }}</span></h2>
+    <div v-if="daily.insight" class="insight">
+      <span class="insight-label">🤖 今日解读</span> {{ daily.insight }}
+    </div>
     <div class="columns">
       <div class="column">
         <h3>🔥 新热点 <span class="muted">就业前景待确认</span></h3>

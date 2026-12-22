@@ -115,6 +115,7 @@ export interface DailyReport {
   quotas: { new_faces: number; familiar: number; explore: number }
   stats: DailyStats
   columns: DailyColumns
+  insight?: string | null
   replayed?: boolean
 }
 

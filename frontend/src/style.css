@@ -132,6 +132,22 @@ a.repo-link:hover { color: var(--series-blue); text-decoration: underline; }
   white-space: nowrap;
 }
 
+/* 今日解读(AI 助手综合) */
+.insight {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: rgba(37, 125, 224, 0.06);
+  border-left: 3px solid var(--series-blue);
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.insight-label {
+  font-weight: 600;
+  color: var(--series-blue);
+  margin-right: 6px;
+}
+
 /* 横向条形图(纯 HTML/CSS,名字可点击) */
 .hbar-chart { display: flex; flex-direction: column; }
 .hbar-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }

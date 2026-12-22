@@ -1,7 +1,8 @@
-"""通知渠道测试:渠道选择、Server酱/PushPlus 发送、摘要生成。"""
+"""通知渠道测试:渠道选择、Server酱/PushPlus 发送、摘要生成、趋势解读。"""
 import json
 import unittest
 
+import llm
 import notify
 
 
@@ -55,6 +56,7 @@ class TestNotify(unittest.TestCase):
         report = {
             "date": "2026-12-23",
             "stats": {"unknown": 2, "pass": 3, "fail": 1},
+            "insight": "今日 Rust 生态在涨,值得关注。",
             "columns": {
                 "familiar": [
                     {"full_name": "ollama/ollama", "lang": "Go", "llm_verdict": "strong_yes",
@@ -67,10 +69,24 @@ class TestNotify(unittest.TestCase):
         }
         title, content = notify.build_daily_digest(report)
         self.assertIn("GitHub 趋势日报 2026-12-23", title)
+        self.assertIn("今日 Rust 生态在涨", content)  # insight 在最前
         self.assertIn("ollama/ollama", content)
         self.assertIn("https://github.com/ollama/ollama", content)
         self.assertIn("本地运行大语言模型", content)
         self.assertIn("ziglang/zig", content)
+
+    def test_summarize_trends_mock(self):
+        mock_provider = llm.get_provider(env={}, mock=True)
+        report = {
+            "date": "2026-12-23",
+            "columns": {"familiar": [], "new_faces": []},
+        }
+        insight = llm.summarize_trends(report, {}, mock_provider, None)
+        self.assertIsNotNone(insight)
+        self.assertIn("mock", insight)
+
+    def test_summarize_trends_unavailable_returns_none(self):
+        self.assertIsNone(llm.summarize_trends({}, {}, None, None))
 
     def test_build_weekly_digest(self):
         report = {

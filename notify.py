@@ -111,6 +111,10 @@ def build_daily_digest(report: dict) -> tuple[str, str]:
     stats = report.get("stats") or {}
 
     lines = []
+    insight = report.get("insight")
+    if insight:
+        lines.append(f"🤖 {insight}")
+        lines.append("")
     if familiar:
         lines.append("## ✅ 值得关注")
         for r in familiar:

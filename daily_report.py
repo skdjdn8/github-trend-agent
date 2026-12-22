@@ -362,6 +362,7 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         "llm": llm_info,
         "picks": picks,
     }
+    report["insight"] = llm.summarize_trends(report, market, provider, cfg)
     files = write_daily_report(report, report_dir or cfg.report_dir)
     storage.save_daily_report(conn, date, report)
     out = dict(report)

@@ -418,6 +418,48 @@ def build_cheap_prompt(ctx):
             .replace("__README_EXCERPT__", excerpt))
 
 
+# ---------------- 趋势综合解读(助手) ----------------
+
+def build_trend_prompt(report, market=None):
+    """把日报内容拼成一段供 LLM 综合解读的上下文。"""
+    lines = [f"日期: {report.get('date')}"]
+    columns = report.get("columns") or {}
+    for label, key in (("值得关注(有就业前景)", "familiar"), ("新热点(前景待确认)", "new_faces")):
+        items = columns.get(key) or []
+        if not items:
+            continue
+        lines.append(f"{label}:")
+        for r in items[:5]:
+            desc = r.get("description") or ""
+            lines.append(f"- {r['full_name']} ({r.get('lang') or '?'})" + (f": {desc}" if desc else ""))
+    if market:
+        sigs = [f"{k}={v.get('level')}" for k, v in sorted(market.items()) if isinstance(v, dict)]
+        if sigs:
+            lines.append("语言需求信号: " + ", ".join(sigs))
+    lines.append("请用中文 2-3 句话总结今天的 GitHub 趋势:哪些方向在涨、为什么值得关注、对学习者/求职者有什么建议。直接输出解读正文,不要标题、不要列表。")
+    return "\n".join(lines)
+
+
+def summarize_trends(report, market, provider, cfg=None):
+    """综合当天趋势生成一段「今日解读」。LLM 不可用/失败时返回 None(可选功能,不影响主流程)。"""
+    if not provider or not provider.available():
+        return None
+    if getattr(provider, "name", None) == "mock":
+        return "（mock 解读）今日趋势集中在几个热门语言方向,详见榜单。配置真实 LLM 后可获得真正的趋势解读。"
+    prompt = build_trend_prompt(report, market)
+    model = getattr(provider, "strong_model", None) or "strong"
+    try:
+        text = provider.chat(
+            [{"role": "system", "content": "你是技术趋势分析助手,用简洁中文输出今日趋势解读。"},
+             {"role": "user", "content": prompt}],
+            model=model, temperature=0,
+            timeout=getattr(cfg, "llm_timeout", 30) if cfg else 30)
+        text = (text or "").strip()
+        return text or None
+    except Exception:
+        return None
+
+
 # ---------------- 缓存 key ----------------
 def compute_readme_sha(text):
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
