@@ -26,14 +26,14 @@ MARKET = {
 
 BASE_SPECS = [
     # full_name, lang, stars, forks, gate, trend
-    ("new/zig-crypto", "Zig", 1200, 1, "unknown", 0.90),
-    ("jvm/kotlin-svc", "Kotlin", 420, 1, "unknown", 0.80),
-    ("new/rust-tool", "Rust", 900, 3, "pass", 0.70),
-    ("rust/fast-parser", "Rust", 400, 2, "pass", 0.65),
-    ("new/ts-bundler", "TypeScript", 600, 2, "pass", 0.60),
-    ("go/agent-kit", "Go", 3000, 10, "pass", 0.55),
-    ("legacy/php-cms", "PHP", 900, 4, "pass", 0.50),
-    ("legacy/php-blog", "PHP", 260, 1, "fail", 0.20),
+    ("ziglang/zig", "Zig", 1200, 1, "unknown", 0.90),
+    ("JetBrains/kotlin", "Kotlin", 420, 1, "unknown", 0.80),
+    ("tauri-apps/tauri", "Rust", 900, 3, "pass", 0.70),
+    ("tree-sitter/tree-sitter", "Rust", 400, 2, "pass", 0.65),
+    ("vitejs/vite", "TypeScript", 600, 2, "pass", 0.60),
+    ("ollama/ollama", "Go", 3000, 10, "pass", 0.55),
+    ("laravel/laravel", "PHP", 900, 4, "pass", 0.50),
+    ("composer/composer", "PHP", 260, 1, "fail", 0.20),
 ]
 
 
@@ -94,7 +94,7 @@ class TestDailyOutput(DailyCase):
         self.assertFalse(report["replayed"])
         # 新面孔:2 条 unknown(主角),配额 5 候选不足标注
         self.assertEqual([x["full_name"] for x in cols["new_faces"]],
-                         ["new/zig-crypto", "jvm/kotlin-svc"])
+                         ["ziglang/zig", "JetBrains/kotlin"])
         # 熟悉项:3 条 pass,按 LLM quality 降序
         fam = cols["familiar"]
         self.assertEqual(len(fam), 3)
@@ -103,7 +103,7 @@ class TestDailyOutput(DailyCase):
         self.assertTrue(all(x["llm_verdict"] in llm.STRONG_VERDICTS for x in fam))
         self.assertTrue(all(x["evidence"] for x in fam))
         # 探索:1 条 fail 从探索池抽取
-        self.assertEqual([x["full_name"] for x in cols["explore"]], ["legacy/php-blog"])
+        self.assertEqual([x["full_name"] for x in cols["explore"]], ["composer/composer"])
         self.assertEqual(cols["explore"][0]["cycle"], 0)
         # shortfall 标注
         sf = {s["channel"]: s for s in report["shortfalls"]}
@@ -125,7 +125,7 @@ class TestDailyOutput(DailyCase):
         self.assertEqual({p["verdict"] for p in picks if p["channel"] == "explore"}, {"fail"})
         # 探索池持久化
         pool = explore.list_pool(self.conn)
-        self.assertEqual([x["full_name"] for x in pool], ["legacy/php-blog"])
+        self.assertEqual([x["full_name"] for x in pool], ["composer/composer"])
         self.assertEqual(pool[0]["draw_count"], 1)
         # 报告文件
         files = report["files"]
@@ -190,16 +190,16 @@ class TestDailyOutput(DailyCase):
         # fail 项目 forks 极高仍只能进探索;pass 项目 forks=0 仍是熟悉项
         specs = [list(s) for s in BASE_SPECS]
         for s in specs:
-            if s[0] == "legacy/php-blog":
+            if s[0] == "composer/composer":
                 s[3] = 999999
-            if s[0] == "new/rust-tool":
+            if s[0] == "tauri-apps/tauri":
                 s[3] = 0
         write_day(self.conn, DATE, [tuple(s) for s in specs])
         report = self._generate(cfg=config.AgentConfig(daily_familiar=5))
-        self.assertIn("new/rust-tool", [x["full_name"] for x in report["columns"]["familiar"]])
+        self.assertIn("tauri-apps/tauri", [x["full_name"] for x in report["columns"]["familiar"]])
         self.assertEqual([x["full_name"] for x in report["columns"]["explore"]],
-                         ["legacy/php-blog"])
-        self.assertNotIn("legacy/php-blog", [x["full_name"] for x in report["columns"]["familiar"]])
+                         ["composer/composer"])
+        self.assertNotIn("composer/composer", [x["full_name"] for x in report["columns"]["familiar"]])
 
     def test_empty_data_report(self):
         with tempfile.TemporaryDirectory() as td:
@@ -228,46 +228,46 @@ class TestDailyRotationAndWatchlist(DailyCase):
         write_day(self.conn, DATE, specs)
         write_day(self.conn, DATE2, specs)
         # 显式 seed 探索池(故意把 pass 项目也放进去,验证不会混入熟悉项)
-        explore.seed_pool(self.conn, ["new/rust-tool", "f/one", "f/two", "f/three",
-                                      "legacy/php-blog"], source="seed", reset=True)
+        explore.seed_pool(self.conn, ["tauri-apps/tauri", "f/one", "f/two", "f/three",
+                                      "composer/composer"], source="seed", reset=True)
         r1 = self._generate(date=DATE)
         day1 = [x["full_name"] for x in r1["columns"]["explore"]]
         self.assertEqual(day1, ["f/one", "f/two"])
-        self.assertNotIn("new/rust-tool", day1)
+        self.assertNotIn("tauri-apps/tauri", day1)
         r2 = self._generate(date=DATE2)
         day2 = [x["full_name"] for x in r2["columns"]["explore"]]
-        self.assertEqual(day2, ["f/three", "legacy/php-blog"])     # 不重复 day1
+        self.assertEqual(day2, ["f/three", "composer/composer"])     # 不重复 day1
         self.assertTrue(set(day1).isdisjoint(set(day2)))
         for name in day1 + day2:
             self.assertNotIn(name, [x["full_name"] for x in r1["columns"]["familiar"]])
 
     def test_watchlist_changes_added_removed_changed(self):
-        watchlist.add(self.conn, "new/rust-tool", date=DATE, note="track")
-        watchlist.add(self.conn, "go/agent-kit", date=DATE, note="track2")
+        watchlist.add(self.conn, "tauri-apps/tauri", date=DATE, note="track")
+        watchlist.add(self.conn, "ollama/ollama", date=DATE, note="track2")
         r1 = self._generate(date=DATE)
         wl1 = r1["columns"]["watchlist_changes"]
         self.assertEqual(sorted(x["full_name"] for x in wl1["added"]),
-                         ["go/agent-kit", "new/rust-tool"])
+                         ["ollama/ollama", "tauri-apps/tauri"])
         self.assertEqual(wl1["removed"], [])
         self.assertEqual(wl1["changed"], [])
         # 第二天:rust-tool stars/trend 变化,agent-kit 移出
         specs2 = []
         for s in BASE_SPECS:
-            if s[0] == "new/rust-tool":
+            if s[0] == "tauri-apps/tauri":
                 specs2.append((s[0], s[1], 1500, s[3], s[4], 0.95))
             else:
                 specs2.append(s)
         write_day(self.conn, DATE2, specs2)
-        watchlist.remove(self.conn, "go/agent-kit", date=DATE2)
+        watchlist.remove(self.conn, "ollama/ollama", date=DATE2)
         r2 = self._generate(date=DATE2)
         wl2 = r2["columns"]["watchlist_changes"]
-        self.assertEqual([x["full_name"] for x in wl2["removed"]], ["go/agent-kit"])
-        self.assertEqual([x["full_name"] for x in wl2["changed"]], ["new/rust-tool"])
+        self.assertEqual([x["full_name"] for x in wl2["removed"]], ["ollama/ollama"])
+        self.assertEqual([x["full_name"] for x in wl2["changed"]], ["tauri-apps/tauri"])
         self.assertIn("stars", wl2["changed"][0]["diffs"])
         self.assertEqual(wl2["added"], [])
         # 关注池持久化
         names = [x["full_name"] for x in watchlist.list_watchlist(self.conn)]
-        self.assertEqual(names, ["new/rust-tool"])
+        self.assertEqual(names, ["tauri-apps/tauri"])
 
 
 class TestDailyCli(unittest.TestCase):

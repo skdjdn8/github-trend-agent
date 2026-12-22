@@ -32,14 +32,14 @@ function daily(): DailyReportType {
 
 describe('DailyReport', () => {
   it('渲染四栏内容', () => {
-    const w = mount(DailyReport, { props: { daily: daily() } })
+    const w = mount(DailyReport, { props: { daily: daily(), descriptions: {}, signals: {} } })
     expect(w.text()).toContain('a/new')
     expect(w.text()).toContain('b/fam')
     expect(w.text()).toContain('c/wl')
   })
 
   it('点反馈按钮 emit feedback 事件', async () => {
-    const w = mount(DailyReport, { props: { daily: daily() } })
+    const w = mount(DailyReport, { props: { daily: daily(), descriptions: {}, signals: {} } })
     await w.find('button.on-up').trigger('click')
     const emitted = w.emitted('feedback')
     expect(emitted).toBeTruthy()

@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { gateBadge, gateLabel, signalLabel, fmt, topRepos } from './format'
-import type { Repo } from '../types'
+import { gateBadge, gateLabel, signalLabel, verdictLabel, githubUrl, prospectReason, fmt, topRepos } from './format'
+import type { MarketSignal, Repo } from '../types'
 
 function repo(full_name: string, trend_score: number | null, overrides: Partial<Repo> = {}): Repo {
   return {
     full_name,
     lang: null,
     lang_bucket: null,
+    description: null,
     stars: null,
     forks: null,
     trend_score,
@@ -43,6 +44,45 @@ describe('signalLabel', () => {
     expect(signalLabel('rising')).toBe('需求↑')
     expect(signalLabel('neutral')).toBe('需求平稳')
     expect(signalLabel('declining')).toBe('需求↓')
+  })
+})
+
+describe('verdictLabel', () => {
+  it('翻译 LLM 深判结论为中文', () => {
+    expect(verdictLabel('strong_yes')).toBe('强烈推荐')
+    expect(verdictLabel('weak_yes')).toBe('推荐')
+    expect(verdictLabel('no')).toBe('一般')
+    expect(verdictLabel(null)).toBe('-')
+  })
+})
+
+describe('githubUrl', () => {
+  it('拼出 GitHub 仓库主页 URL', () => {
+    expect(githubUrl('go/agent-kit')).toBe('https://github.com/go/agent-kit')
+  })
+})
+
+describe('prospectReason', () => {
+  const signals: Record<string, MarketSignal> = {
+    Rust: { level: 'rising', source: 's', updated_at: 'd' },
+    Java: { level: 'neutral', source: 's', updated_at: 'd' },
+    PHP: { level: 'declining', source: 's', updated_at: 'd' },
+  }
+
+  it('pass + rising → 需求上升', () => {
+    expect(prospectReason('Rust', 'pass', signals)).toContain('需求上升')
+  })
+  it('pass + neutral → 需求平稳', () => {
+    expect(prospectReason('Java', 'pass', signals)).toContain('需求平稳')
+  })
+  it('pass + declining → 有真实采用', () => {
+    expect(prospectReason('PHP', 'pass', signals)).toContain('有真实采用')
+  })
+  it('fail + declining → 未被采用', () => {
+    expect(prospectReason('PHP', 'fail', signals)).toContain('未被采用')
+  })
+  it('unknown → 暂无就业需求数据', () => {
+    expect(prospectReason('Zig', 'unknown', signals)).toContain('暂无就业需求数据')
   })
 })
 

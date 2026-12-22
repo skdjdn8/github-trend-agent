@@ -93,9 +93,9 @@ def load_seed(path=None):
 
 def mock_rows():
     return [
-        {"full_name": "new/rust-tool",  "language": "Rust",       "created_at": "2026-12-10T00:00:00Z", "stargazers_count": 900,    "forks_count": 3},
-        {"full_name": "new/zig-crypto", "language": "Zig",        "created_at": "2026-12-01T00:00:00Z", "stargazers_count": 1200,   "forks_count": 1},
-        {"full_name": "new/ts-bundler", "language": "TypeScript", "created_at": "2026-11-20T00:00:00Z", "stargazers_count": 600,    "forks_count": 2},
+        {"full_name": "tauri-apps/tauri",  "language": "Rust",       "created_at": "2026-12-10T00:00:00Z", "stargazers_count": 900,    "forks_count": 3},
+        {"full_name": "ziglang/zig", "language": "Zig",        "created_at": "2026-12-01T00:00:00Z", "stargazers_count": 1200,   "forks_count": 1},
+        {"full_name": "vitejs/vite", "language": "TypeScript", "created_at": "2026-11-20T00:00:00Z", "stargazers_count": 600,    "forks_count": 2},
         {"full_name": "mature/golang-lib", "language": "Go",      "created_at": "2024-01-01T00:00:00Z", "stargazers_count": 120000, "forks_count": 8000},
         {"full_name": "fun/php-blog",   "language": "PHP",        "created_at": "2026-10-01T00:00:00Z", "stargazers_count": 5000,   "forks_count": 3},
     ]

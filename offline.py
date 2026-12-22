@@ -126,10 +126,10 @@ def run_offline(cfg, now, seed_data=None, seed_path=None):
         # ---- M2b:关注池 fixture(明确标记 offline_fixture,非真实用户反馈) ----
         wl_added = None
         if not watchlist.list_watchlist(conn):
-            wl_added = watchlist.add(conn, "legacy/php-cms", date=date,
+            wl_added = watchlist.add(conn, "laravel/laravel", date=date,
                                      note="offline fixture watchlist(非真实用户反馈)",
                                      source="offline_fixture")
-            print(f"关注池 fixture: {wl_added['action']} legacy/php-cms(source=offline_fixture)")
+            print(f"关注池 fixture: {wl_added['action']} laravel/laravel(source=offline_fixture)")
 
         # ---- M2b:daily(v5 四栏 + mock LLM 两级评判 + 缓存 + 探索池) ----
         mock_provider = llm.get_provider(env={}, mock=True, cfg=cfg)

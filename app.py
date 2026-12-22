@@ -113,7 +113,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 class FeedbackIn(BaseModel):
-    full_name: str = Field(..., description="仓库全名,如 go/agent-kit")
+    full_name: str = Field(..., description="仓库全名,如 ollama/ollama")
     signal: str = Field(..., description="up | down | star")
     date: str | None = Field(None, description="YYYY-MM-DD,缺省今天")
     dwell_ms: int | None = Field(None, ge=0, description="停留毫秒,可选")
@@ -158,6 +158,7 @@ def overview(limit: int | None = None, offset: int = 0):
                 "full_name": r.get("full_name"),
                 "lang": r.get("lang"),
                 "lang_bucket": r.get("lang_bucket"),
+                "description": r.get("description"),
                 "stars": r.get("stars"),
                 "forks": r.get("forks"),
                 "trend_score": r.get("trend_score"),

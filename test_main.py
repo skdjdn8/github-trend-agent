@@ -189,7 +189,7 @@ class TestTrendAndMock(unittest.TestCase):
         self.assertIn("统计: unknown=1 pass=3 fail=1", text)
         self.assertIn("unknown 冒头 ✓", text)
         self.assertIn("fun/php-blog", text)
-        self.assertIn("new/zig-crypto", text)
+        self.assertIn("ziglang/zig", text)
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,7 +61,7 @@ class TestOfflineM3(unittest.TestCase):
         self.assertEqual(summary["flywheel"]["counts"]["eliminate"], 1)
         self.assertEqual(summary["flywheel"]["counts"]["demote"], 0)
         self.assertEqual(sorted(summary["flywheel"]["watchlist_active"]),
-                         ["go/agent-kit", "ml/py-agent", "sys/cpp-db"])
+                         ["duckdb/duckdb", "huggingface/transformers", "ollama/ollama"])
         self.assertEqual(summary["flywheel"]["budget_before"], 2)
         self.assertEqual(summary["flywheel"]["budget_after"], 1)
         # 校准:ready + 显式启用;报告同时保留基线/校准
@@ -98,7 +98,7 @@ class TestOfflineM3(unittest.TestCase):
             eliminated = conn.execute(
                 "SELECT w.active, w.removed_at, w.note FROM watchlist w "
                 "JOIN repos r ON r.id = w.repo_id WHERE r.full_name = ?",
-                ("legacy/php-cms",)).fetchone()
+                ("laravel/laravel",)).fetchone()
             self.assertEqual(eliminated["active"], 0)
             self.assertIsNotNone(eliminated["removed_at"])
             self.assertIn("[flywheel eliminate", eliminated["note"])

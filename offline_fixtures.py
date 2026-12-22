@@ -63,48 +63,48 @@ def _tier1(item, github_id):
 def build(now):
     # (name, lang, stars, age_days, desc, topics)
     specs = [
-        ("new/rust-tool", "Rust", 900, 11, "fast rust cli tool", ["cli", "rust"]),
-        ("rust/fast-parser", "Rust", 400, 20, "zero-copy parser", ["parser"]),
-        ("new/zig-crypto", "Zig", 1200, 20, "crypto toolkit in zig", ["crypto"]),
-        ("new/ts-bundler", "TypeScript", 600, 31, "typescript bundler", ["bundler"]),
-        ("web/ts-ui", "TypeScript", 350, 15, "ui components", ["ui"]),
-        ("go/agent-kit", "Go", 3000, 40, "agent framework in go", ["agent"]),
-        ("go/cli-tool", "Go", 450, 20, "go cli helper", ["cli"]),
-        ("ml/py-agent", "Python", 800, 25, "python agent library", ["llm"]),
-        ("ml/py-lib", "Python", 500, 40, "python ml utilities", ["ml"]),
-        ("jvm/spring-like", "Java", 1500, 45, "jvm service framework", ["jvm"]),
-        ("jvm/kotlin-svc", "Kotlin", 420, 10, "kotlin service kit", ["kotlin"]),
-        ("sys/cpp-db", "C++", 700, 60, "embedded c++ database", ["database"]),
-        ("sys/cpp-net", "C++", 300, 15, "c++ networking", ["network"]),
-        ("legacy/php-cms", "PHP", 900, 50, "php cms with production users", ["cms"]),
-        ("legacy/php-blog", "PHP", 260, 70, "php blog engine", ["blog"]),
+        ("tauri-apps/tauri", "Rust", 900, 11, "用 Rust 构建更小更快的桌面应用", ["cli", "rust"]),
+        ("tree-sitter/tree-sitter", "Rust", 400, 20, "增量式语法解析框架", ["parser"]),
+        ("ziglang/zig", "Zig", 1200, 20, "注重性能与安全的系统编程语言", ["crypto"]),
+        ("vitejs/vite", "TypeScript", 600, 31, "下一代前端构建工具", ["bundler"]),
+        ("tailwindlabs/tailwindcss", "TypeScript", 350, 15, "原子化 CSS 框架", ["ui"]),
+        ("ollama/ollama", "Go", 3000, 40, "本地运行大语言模型的工具", ["agent"]),
+        ("cli/cli", "Go", 450, 20, "GitHub 官方命令行工具", ["cli"]),
+        ("huggingface/transformers", "Python", 800, 25, "预训练大语言模型库", ["llm"]),
+        ("pandas-dev/pandas", "Python", 500, 40, "数据分析与处理库", ["ml"]),
+        ("spring-projects/spring-boot", "Java", 1500, 45, "Java 微服务开发框架", ["jvm"]),
+        ("JetBrains/kotlin", "Kotlin", 420, 10, "Kotlin 编程语言官方仓库", ["kotlin"]),
+        ("duckdb/duckdb", "C++", 700, 60, "嵌入式分析型数据库", ["database"]),
+        ("grpc/grpc", "C++", 300, 15, "高性能通用 RPC 框架", ["network"]),
+        ("laravel/laravel", "PHP", 900, 50, "PHP Web 应用框架", ["cms"]),
+        ("composer/composer", "PHP", 260, 70, "PHP 依赖管理器", ["blog"]),
     ]
     valid_items = [_search_item(n, l, s, a, now, desc=d, topics=t) for n, l, s, a, d, t in specs]
     # 干扰样本:awesome 列表、fork、重复项 —— 应被 T0 过滤/去重
     excluded = [
         _search_item("a/awesome-rust", "Rust", 5000, 20, now, desc="awesome list of rust", topics=["awesome"]),
         _search_item("b/forked-tool", "Go", 9999, 10, now, desc="forked tool", fork=True),
-        dict(valid_items[0]),                         # 重复 new/rust-tool
+        dict(valid_items[0]),                         # 重复 tauri-apps/tauri
     ]
     t0_items = valid_items + excluded
     tier1_by_name = {it["full_name"]: _tier1(it, i + 1000) for i, it in enumerate(valid_items)}
 
     tier2_by_name = {
-        "new/rust-tool": _t2(30, 1500, 12, 0.6, 18, 2, 5000, commits_30d=45, issues_total=20),
-        "rust/fast-parser": _t2(15, 400, 8, 0.5, 30, 1, 3200, commits_30d=30, issues_total=10),
-        "new/zig-crypto": _t2(None, 0, 5, 0.33, 48, 0, 2000, commits_30d=25, issues_total=3),
-        "new/ts-bundler": _t2(12, 800, 6, 0.8, 12, 1, 2800, commits_30d=20, issues_total=5),
-        "web/ts-ui": _t2(),                           # 数据源全缺失(演示缺失不伪造 0)
-        "go/agent-kit": _t2(40, 2000, 20, 0.7, 20, 3, 6000, commits_30d=60, issues_total=30),
-        "go/cli-tool": _t2(8, 200, 4, 0.75, 8, 1, 1500, commits_30d=15, issues_total=4),
-        "ml/py-agent": _t2(18, 1200, 9, 0.6, 24, 2, 4200, commits_30d=35, issues_total=15),
-        "ml/py-lib": _t2(None, None, 3, 0.5, 36, None, 900, commits_30d=10, issues_total=6),
-        "jvm/spring-like": _t2(60, 5000, 30, 0.65, 30, 4, 8000, commits_30d=80, issues_total=40),
-        "jvm/kotlin-svc": _t2(9, 300, 5, 0.7, 10, 1, 1800, commits_30d=18, issues_total=8),
-        "sys/cpp-db": _t2(20, 900, 14, 0.55, 40, 2, 3500, commits_30d=50, issues_total=22),
-        "sys/cpp-net": _t2(None, 150, 3, 0.5, 15, 1, 1100, commits_30d=12, issues_total=4),
-        "legacy/php-cms": _t2(25, 5000, 15, 0.6, 25, 3, 4500, commits_30d=40, issues_total=18),
-        "legacy/php-blog": _t2(0, 50, 2, 0.4, 60, 0, 600, commits_30d=8, issues_total=5),
+        "tauri-apps/tauri": _t2(30, 1500, 12, 0.6, 18, 2, 5000, commits_30d=45, issues_total=20),
+        "tree-sitter/tree-sitter": _t2(15, 400, 8, 0.5, 30, 1, 3200, commits_30d=30, issues_total=10),
+        "ziglang/zig": _t2(None, 0, 5, 0.33, 48, 0, 2000, commits_30d=25, issues_total=3),
+        "vitejs/vite": _t2(12, 800, 6, 0.8, 12, 1, 2800, commits_30d=20, issues_total=5),
+        "tailwindlabs/tailwindcss": _t2(),                           # 数据源全缺失(演示缺失不伪造 0)
+        "ollama/ollama": _t2(40, 2000, 20, 0.7, 20, 3, 6000, commits_30d=60, issues_total=30),
+        "cli/cli": _t2(8, 200, 4, 0.75, 8, 1, 1500, commits_30d=15, issues_total=4),
+        "huggingface/transformers": _t2(18, 1200, 9, 0.6, 24, 2, 4200, commits_30d=35, issues_total=15),
+        "pandas-dev/pandas": _t2(None, None, 3, 0.5, 36, None, 900, commits_30d=10, issues_total=6),
+        "spring-projects/spring-boot": _t2(60, 5000, 30, 0.65, 30, 4, 8000, commits_30d=80, issues_total=40),
+        "JetBrains/kotlin": _t2(9, 300, 5, 0.7, 10, 1, 1800, commits_30d=18, issues_total=8),
+        "duckdb/duckdb": _t2(20, 900, 14, 0.55, 40, 2, 3500, commits_30d=50, issues_total=22),
+        "grpc/grpc": _t2(None, 150, 3, 0.5, 15, 1, 1100, commits_30d=12, issues_total=4),
+        "laravel/laravel": _t2(25, 5000, 15, 0.6, 25, 3, 4500, commits_30d=40, issues_total=18),
+        "composer/composer": _t2(0, 50, 2, 0.4, 60, 0, 600, commits_30d=8, issues_total=5),
     }
     # LLM 缓存 key 所需元数据(README SHA / 最新 commit SHA):fixture 确定性生成
     for name, d in tier2_by_name.items():
@@ -115,42 +115,42 @@ def build(now):
 
     # 历史快照(30/7/3 天前):部分 repo 有真历史,其余走冷启动代理
     history = {
-        "new/rust-tool": {
+        "tauri-apps/tauri": {
             30: {"stars": 300, "dependents": 10, "downloads": 500},
             7: {"stars": 380},
             3: {"stars": 420},                    # pulse=(900-420)/(900-300)=0.8 → ×0.5
         },
-        "rust/fast-parser": {
+        "tree-sitter/tree-sitter": {
             30: {"stars": 200, "dependents": 10, "downloads": 200},
             7: {"stars": 280},
             3: {"stars": 300},                    # pulse=0.5 → 不惩罚(边界)
         },
-        "new/ts-bundler": {
+        "vitejs/vite": {
             30: {"stars": 300, "dependents": 8, "downloads": 400},
             7: {"stars": 450},
             3: {"stars": 500},
         },
-        "go/agent-kit": {
+        "ollama/ollama": {
             30: {"stars": 1800, "dependents": 25, "downloads": 1000},
             7: {"stars": 2600},
             3: {"stars": 2800},
         },
-        "jvm/spring-like": {
+        "spring-projects/spring-boot": {
             30: {"stars": 900, "dependents": 50, "downloads": 3000},
             7: {"stars": 1300},
             3: {"stars": 1400},
         },
-        "sys/cpp-db": {
+        "duckdb/duckdb": {
             30: {"stars": 400, "dependents": 15, "downloads": 500},
             7: {"stars": 600},
             3: {"stars": 650},
         },
-        "legacy/php-cms": {
+        "laravel/laravel": {
             30: {"stars": 600, "dependents": 20, "downloads": 3000},
             7: {"stars": 800},
             3: {"stars": 850},
         },
-        "legacy/php-blog": {
+        "composer/composer": {
             30: {"stars": 200, "dependents": 0, "downloads": 50},
             7: {"stars": 240},
             3: {"stars": 250},
@@ -172,20 +172,20 @@ def feedback_items(date0, date_prev=None):
     date_prev = date_prev or date0
     src = "offline_fixture"
     return [
-        # 正向:go/agent-kit / ml/py-agent / sys/cpp-db 各 2 次 → 达到默认晋升门槛 2
-        {"full_name": "go/agent-kit", "signal": "up", "date": date0, "dwell_ms": 4200, "source": src},
-        {"full_name": "go/agent-kit", "signal": "star", "date": date0, "dwell_ms": 1500, "source": src},
-        {"full_name": "ml/py-agent", "signal": "up", "date": date0, "dwell_ms": 3100, "source": src},
-        {"full_name": "ml/py-agent", "signal": "star", "date": date0, "dwell_ms": 900, "source": src},
-        {"full_name": "sys/cpp-db", "signal": "up", "date": date0, "dwell_ms": 2600, "source": src},
-        {"full_name": "sys/cpp-db", "signal": "star", "date": date0, "dwell_ms": 1200, "source": src},
+        # 正向:ollama/ollama / huggingface/transformers / duckdb/duckdb 各 2 次 → 达到默认晋升门槛 2
+        {"full_name": "ollama/ollama", "signal": "up", "date": date0, "dwell_ms": 4200, "source": src},
+        {"full_name": "ollama/ollama", "signal": "star", "date": date0, "dwell_ms": 1500, "source": src},
+        {"full_name": "huggingface/transformers", "signal": "up", "date": date0, "dwell_ms": 3100, "source": src},
+        {"full_name": "huggingface/transformers", "signal": "star", "date": date0, "dwell_ms": 900, "source": src},
+        {"full_name": "duckdb/duckdb", "signal": "up", "date": date0, "dwell_ms": 2600, "source": src},
+        {"full_name": "duckdb/duckdb", "signal": "star", "date": date0, "dwell_ms": 1200, "source": src},
         # 单次正向:不足以晋升,但进入行为统计/偏好
-        {"full_name": "new/rust-tool", "signal": "up", "date": date0, "dwell_ms": 1800, "source": src},
-        {"full_name": "new/ts-bundler", "signal": "star", "date": date0, "dwell_ms": 700, "source": src},
-        {"full_name": "jvm/spring-like", "signal": "up", "date": date_prev, "dwell_ms": 2200, "source": src},
-        # 负向:legacy/php-cms(已在 fixture 关注池)2 次 down → 淘汰并下调探索预算
-        {"full_name": "legacy/php-cms", "signal": "down", "date": date_prev, "dwell_ms": 300, "source": src},
-        {"full_name": "legacy/php-cms", "signal": "down", "date": date0, "dwell_ms": 250, "source": src},
-        {"full_name": "legacy/php-blog", "signal": "down", "date": date0, "dwell_ms": 400, "source": src},
-        {"full_name": "new/zig-crypto", "signal": "down", "date": date0, "dwell_ms": 350, "source": src},
+        {"full_name": "tauri-apps/tauri", "signal": "up", "date": date0, "dwell_ms": 1800, "source": src},
+        {"full_name": "vitejs/vite", "signal": "star", "date": date0, "dwell_ms": 700, "source": src},
+        {"full_name": "spring-projects/spring-boot", "signal": "up", "date": date_prev, "dwell_ms": 2200, "source": src},
+        # 负向:laravel/laravel(已在 fixture 关注池)2 次 down → 淘汰并下调探索预算
+        {"full_name": "laravel/laravel", "signal": "down", "date": date_prev, "dwell_ms": 300, "source": src},
+        {"full_name": "laravel/laravel", "signal": "down", "date": date0, "dwell_ms": 250, "source": src},
+        {"full_name": "composer/composer", "signal": "down", "date": date0, "dwell_ms": 400, "source": src},
+        {"full_name": "ziglang/zig", "signal": "down", "date": date0, "dwell_ms": 350, "source": src},
     ]

@@ -26,7 +26,7 @@ class RealPathPersistenceCase(unittest.TestCase):
 
     def test_real_scan_persists_scores_and_generates_v5_daily(self):
         fx = offline_fixtures.build(self.now)
-        names = ["new/rust-tool", "go/agent-kit", "legacy/php-cms"]
+        names = ["tauri-apps/tauri", "ollama/ollama", "laravel/laravel"]
         rows = [fx["tier1_by_name"][n] for n in names]
         cands = [{"full_name": n} for n in names]
         cfg = config.AgentConfig(

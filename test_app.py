@@ -74,12 +74,12 @@ class WebAPICase(unittest.TestCase):
     def test_feedback_valid_and_invalid(self):
         self._scan()
         ok = self.client.post("/api/feedback", json={
-            "full_name": "go/agent-kit", "signal": "up", "source": "test"})
+            "full_name": "ollama/ollama", "signal": "up", "source": "test"})
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(ok.json()["action"], "added")
 
         bad = self.client.post("/api/feedback", json={
-            "full_name": "go/agent-kit", "signal": "hate"})
+            "full_name": "ollama/ollama", "signal": "hate"})
         self.assertEqual(bad.status_code, 400)
         self.assertIn("非法信号", bad.json()["detail"])
 

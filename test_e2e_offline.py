@@ -44,15 +44,15 @@ class TestOfflineE2E(unittest.TestCase):
             self.assertEqual(count("market_signal_table"), 7)
 
             # gate:declining + 采用 → pass;declining 无采用 → fail;未知栈 → unknown
-            self.assertEqual(storage.get_repo(conn, "legacy/php-cms")["gate_result"], "pass")
-            self.assertEqual(storage.get_repo(conn, "legacy/php-blog")["gate_result"], "fail")
-            self.assertEqual(storage.get_repo(conn, "new/zig-crypto")["gate_result"], "unknown")
-            self.assertEqual(storage.get_repo(conn, "jvm/kotlin-svc")["gate_result"], "unknown")
+            self.assertEqual(storage.get_repo(conn, "laravel/laravel")["gate_result"], "pass")
+            self.assertEqual(storage.get_repo(conn, "composer/composer")["gate_result"], "fail")
+            self.assertEqual(storage.get_repo(conn, "ziglang/zig")["gate_result"], "unknown")
+            self.assertEqual(storage.get_repo(conn, "JetBrains/kotlin")["gate_result"], "unknown")
 
             scores = {s["repo_id"]: s for s in storage.list_scores(conn)}
             repos = {r["full_name"]: r for r in storage.list_repos(conn)}
             # 真历史 + pulse=0.8 → 0.5 惩罚
-            rid_rust = repos["new/rust-tool"]["id"]
+            rid_rust = repos["tauri-apps/tauri"]["id"]
             s_rust = scores[rid_rust]
             self.assertEqual(s_rust["is_proxy"], 0)
             self.assertAlmostEqual(s_rust["pulse"], 0.8)
@@ -62,11 +62,11 @@ class TestOfflineE2E(unittest.TestCase):
                    + 0.10 * s_rust["community"]) * 0.5
             self.assertAlmostEqual(s_rust["trend_score"], exp)
             # pulse=0.5 边界不惩罚
-            s_fast = scores[repos["rust/fast-parser"]["id"]]
+            s_fast = scores[repos["tree-sitter/tree-sitter"]["id"]]
             self.assertAlmostEqual(s_fast["pulse"], 0.5)
             self.assertEqual(s_fast["pulse_penalty"], 1.0)
-            # 缺失数据不伪造:web/ts-ui 全缺 → community=0, adoption_growth=0.3, proxy=1
-            s_ui = scores[repos["web/ts-ui"]["id"]]
+            # 缺失数据不伪造:tailwindlabs/tailwindcss 全缺 → community=0, adoption_growth=0.3, proxy=1
+            s_ui = scores[repos["tailwindlabs/tailwindcss"]["id"]]
             self.assertEqual(s_ui["is_proxy"], 1)
             self.assertEqual(s_ui["community"], 0.0)
             self.assertEqual(s_ui["adoption_growth"], 0.3)

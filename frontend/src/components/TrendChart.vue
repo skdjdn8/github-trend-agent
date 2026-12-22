@@ -6,6 +6,7 @@ import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { ECharts, EChartsCoreOption } from 'echarts/core'
 import type { Repo } from '../types'
+import { githubUrl } from '../lib/format'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
@@ -62,7 +63,7 @@ function render(): void {
     yAxis: {
       type: 'category',
       data: top.map((r) => r.full_name),
-      axisLabel: { color: c.name, fontSize: 12, width: 130, overflow: 'truncate' },
+      axisLabel: { color: c.name, fontSize: 12, width: 130, overflow: 'truncate', triggerEvent: true },
       axisLine: { lineStyle: { color: c.axis } },
       axisTick: { show: false },
     },
@@ -70,6 +71,7 @@ function render(): void {
       {
         type: 'bar',
         data: top.map((r) => r.trend_score),
+        cursor: 'pointer', // 悬停显示手型,提示可点
         barWidth: 16, // 细条,<=24px
         itemStyle: { color: c.bar, borderRadius: [0, 4, 4, 0] }, // 数据端圆角,基线端直角
         label: {
@@ -88,6 +90,28 @@ function render(): void {
 onMounted(() => {
   if (!el.value) return
   chart = echarts.init(el.value)
+  // 点击柱子或 y 轴名称 → 打开对应 GitHub 仓库
+  // 柱子点击时 name 是 full_name;y 轴标签点击时 value 是 full_name(且 name 是轴名)。
+  // 直接取「含 '/' 的那个」最稳。
+  function openRepo(name: string): void {
+    // 用临时 <a> 触发,比 window.open 更不易被弹窗拦截器挡下
+    const a = document.createElement('a')
+    a.href = githubUrl(name)
+    a.target = '_blank'
+    a.rel = 'noopener noreferrer'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+  }
+  chart.on('click', (params: unknown) => {
+    const p = params as { name?: unknown; value?: unknown }
+    for (const c of [p.name, p.value]) {
+      if (typeof c === 'string' && c.includes('/')) {
+        openRepo(c)
+        return
+      }
+    }
+  })
   render()
   darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
   darkQuery.addEventListener('change', render)

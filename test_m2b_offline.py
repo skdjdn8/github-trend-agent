@@ -30,7 +30,7 @@ class TestOfflineM2b(unittest.TestCase):
         rc, out = self._run(["--offline", "--db", self.db, "--report-dir", self.report_dir])
         self.assertEqual(rc, 0)
         for text in ["v5 四栏", "新面孔(unknown · 主角)", "熟悉项(pass · 配角)",
-                     "探索(fail/探索池)", "关注池变化", "关注池 fixture: added legacy/php-cms",
+                     "探索(fail/探索池)", "关注池变化", "关注池 fixture: added laravel/laravel",
                      "LLM 状态: mock", "Weekly", "Top10(完整)", "主题(source=deterministic)",
                      "动量(source=snapshot)", "M2b 落库:", "llm_status=mock"]:
             self.assertIn(text, out, text)
@@ -47,9 +47,9 @@ class TestOfflineM2b(unittest.TestCase):
         self.assertEqual(len(daily["columns"]["familiar"]), 3)
         self.assertEqual(len(daily["columns"]["explore"]), 1)
         self.assertEqual([x["full_name"] for x in daily["columns"]["explore"]],
-                         ["legacy/php-blog"])
+                         ["composer/composer"])
         # 关注池变化:added(明确 fixture 来源)
-        self.assertIn("legacy/php-cms",
+        self.assertIn("laravel/laravel",
                       [x["full_name"] for x in daily["columns"]["watchlist_changes"]["added"]])
         # mock 结果明确标注,不冒充真实 LLM
         self.assertTrue(all(x["quality_score"] is not None for x in daily["columns"]["familiar"]))
@@ -57,7 +57,7 @@ class TestOfflineM2b(unittest.TestCase):
         self.assertEqual(daily["llm"]["provider"], "mock")
         self.assertIn("mock", json.dumps(daily["llm"], ensure_ascii=False))
         # 探索项不混入熟悉项
-        self.assertNotIn("legacy/php-blog",
+        self.assertNotIn("composer/composer",
                          [x["full_name"] for x in daily["columns"]["familiar"]])
 
         # weekly 文件与内容

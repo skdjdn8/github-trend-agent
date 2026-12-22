@@ -16,6 +16,7 @@ export interface Repo {
   full_name: string
   lang: string | null
   lang_bucket: string | null
+  description: string | null
   stars: number | null
   forks: number | null
   trend_score: number | null
