@@ -382,6 +382,47 @@ fixture → 评分 → mock LLM → day0 daily/weekly → 反馈 fixture(`source
 产出 `logs/reports_m3/m3-offline-summary.json`,含 `markers` 明确标记 `data_source/feedback_source=offline_fixture`、
 `llm=mock`、`real_external_calls=0`。
 
+## 数据真实性：从 fixture 到真实数据
+
+离线闭环(`--offline-m3`)用 fixture + mock LLM 跑通全链路,但要让 gate / 画像 / 飞轮 / 校准「真实」,还需补三类真实数据(①②③ 分别对应三条腿):
+
+### ① 锚定信号(demand)—— 当前是手写 seed
+
+gate 的 demand 来自 `market_signal_table`(语言级 rising/neutral/declining),当前用 `market_signal_seed.json` 手写 7 栈。
+
+- **短期(手维护)**:每周人工更新一次。依据:招聘网站(Boss/拉勾/猎聘)按语言搜「岗位数」的相对变化、技术社区讨论热度。
+  ```bash
+  python main.py --set-signal Rust --level rising  --source 手维护 --updated-at 2026-12-29
+  python main.py --set-signal PHP  --level declining --source 手维护 --updated-at 2026-12-29
+  python main.py --show-market   # 查看当前信号表
+  ```
+  > `updated_at` 必须落在近 30 天内,否则 gate 会判该栈 `unknown`(信号过期)。
+
+- **长期(自动化)**:接真实招聘数据源。`anchors.py` 已预留 `AnchorSource` 接口(`enabled`/`fetch`),拿到招聘 API key 后写一个 adapter 即可。目前**无免费/稳定/合规的公开 JD 提及 API**(尤其对中国就业市场),这是 gate 的上限所在,不在此伪造。
+
+### ② 用户反馈 —— 代码已就绪,缺的是「你真的用起来」
+
+画像/飞轮/校准只吃 `labels` 表。攒真实反馈的三条途径(`source` 均如实落库):
+
+1. **Web 按钮**:前端仪表盘每个熟悉项有 👍⭐👎,点击即写 `source=web`。
+2. **交互复核**:跑完真实扫描后逐条打标,
+   ```bash
+   python main.py --review --config llm_providers.json --db data/trend_agent.db --date 2026-12-22
+   # 输入 up / down / star / s(跳过) / q(退出),写 source=manual_review
+   ```
+3. **批量导入**:`python main.py --import-feedback logs/feedback.json --source manual`(JSON/CSV)。
+
+攒够样本(默认 ≥8 条且正负都有)后:
+```bash
+python main.py --calibrate          # 产出校准权重(status=ready)
+python main.py --calibrate-enable   # 显式启用(默认不自动启用,避免小样本过拟合)
+```
+飞轮则在 30 天窗口内自动根据 up/star 晋升、down 淘汰关注池项目。
+
+### ③ 生产采用(adoption)—— 已完成一轮实测校准
+
+dependents 与 downloads 两条腿的口径与阈值已在「gate 与 adoption 口径」一节重校(2026-12-22 实测)。仍缺的只是「权威 dependents 计数」(需 repo→包名 映射,见上文)。
+
 ## 边界与未验证项
 
 - 已做真实 LLM 验证(2026-12-21,DeepSeek)与真实 GitHub token 抓取:token 路径(Tier1 GraphQL 4/4)已验证;
