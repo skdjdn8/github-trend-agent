@@ -4,6 +4,9 @@ services:
     environment:
       TREND_AGENT_DB: /app/data/trend_agent.db
       TREND_AGENT_REPORT_DIR: /app/logs/reports
+      # 管理密钥:写操作(扫描/反馈)需要 X-Admin-Key 头匹配此值;留空则写操作禁用。
+      # 在服务器上通过 .env 文件或环境变量提供,不要写进仓库。
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
     volumes:
       - trend_data:/app/data
     restart: unless-stopped

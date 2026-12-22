@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import time
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -47,6 +48,7 @@ import weekly
 
 DB_ENV = "TREND_AGENT_DB"
 REPORT_DIR_ENV = "TREND_AGENT_REPORT_DIR"
+ADMIN_KEY_ENV = "ADMIN_API_KEY"
 
 
 def _db_path() -> str:
@@ -135,6 +137,20 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     """兜底 500:记录完整堆栈,对外只返回一句话,不泄漏内部细节。"""
     logger.exception("未处理异常 %s %s", request.method, request.url.path)
     return JSONResponse(status_code=500, content={"detail": "内部错误"})
+
+
+def require_admin(request: Request) -> None:
+    """写操作鉴权:要求请求头 X-Admin-Key 与环境变量 ADMIN_API_KEY 匹配(常量时间比较)。
+
+    - 未配置 ADMIN_API_KEY → 写操作被禁用(503),避免"忘了配就裸奔"。
+    - 已配置但头不匹配 → 401。
+    """
+    key = os.environ.get(ADMIN_KEY_ENV, "")
+    if not key:
+        raise HTTPException(status_code=503, detail="服务未配置 ADMIN_API_KEY,写操作已禁用")
+    supplied = request.headers.get("X-Admin-Key", "")
+    if not secrets.compare_digest(supplied, key):
+        raise HTTPException(status_code=401, detail="管理密钥错误")
 
 
 class FeedbackIn(BaseModel):
@@ -278,7 +294,7 @@ def get_market():
         conn.close()
 
 
-@app.post("/api/feedback")
+@app.post("/api/feedback", dependencies=[Depends(require_admin)])
 def post_feedback(item: FeedbackIn):
     """记录一条用户反馈(up/down/star),幂等去重,source 如实落库。"""
     conn = _conn()
@@ -294,7 +310,7 @@ def post_feedback(item: FeedbackIn):
         conn.close()
 
 
-@app.post("/api/scan")
+@app.post("/api/scan", dependencies=[Depends(require_admin)])
 def scan(mode: str = "m3"):
     """跑一次离线闭环,种演示数据(全部 fixture + mock LLM,不联网、不伪造真实结果)。"""
     cfg = _cfg()

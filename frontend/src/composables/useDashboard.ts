@@ -14,6 +14,8 @@ import type {
  * 仪表盘取数/状态。把所有 fetch 流程集中到一处，
  * 组件只消费返回的状态，不再各自手写 try/catch/finally。
  */
+const ADMIN_KEY_STORAGE = 'trend_agent_admin_key'
+
 export function useDashboard() {
   const repos = ref<Overview['repos']>([])
   const totalRepos = ref(0)
@@ -26,6 +28,16 @@ export function useDashboard() {
   const loading = ref(true)
   const scanning = ref(false)
   const error = ref<DashboardError | null>(null)
+  const adminKey = ref(localStorage.getItem(ADMIN_KEY_STORAGE) || '')
+
+  function setAdminKey(key: string): void {
+    adminKey.value = key.trim()
+    localStorage.setItem(ADMIN_KEY_STORAGE, adminKey.value)
+  }
+
+  function adminHeaders(): Record<string, string> {
+    return adminKey.value ? { 'X-Admin-Key': adminKey.value } : {}
+  }
 
   async function load(): Promise<void> {
     loading.value = true
@@ -61,7 +73,7 @@ export function useDashboard() {
     scanning.value = true
     error.value = null
     try {
-      await fetchJSON<unknown>('/api/scan?mode=m3', { method: 'POST' })
+      await fetchJSON<unknown>('/api/scan?mode=m3', { method: 'POST', headers: adminHeaders() })
       await load()
     } catch (e) {
       error.value = e as DashboardError
@@ -75,7 +87,7 @@ export function useDashboard() {
     try {
       await fetchJSON<unknown>('/api/feedback', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...adminHeaders() },
         body: JSON.stringify({ full_name: fullName, signal, source: 'web' }),
       })
       await load()
@@ -96,6 +108,8 @@ export function useDashboard() {
     loading,
     scanning,
     error,
+    adminKey,
+    setAdminKey,
     load,
     scan,
     sendFeedback,

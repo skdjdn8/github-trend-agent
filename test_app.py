@@ -24,17 +24,19 @@ class WebAPICase(unittest.TestCase):
         self.report_dir = os.path.join(self._tmp.name, "reports")
         os.environ["TREND_AGENT_DB"] = self.db
         os.environ["TREND_AGENT_REPORT_DIR"] = self.report_dir
+        os.environ["ADMIN_API_KEY"] = "test-key"
         self.client = TestClient(app_module.app)
 
     def tearDown(self):
         self.client.close()
         os.environ.pop("TREND_AGENT_DB", None)
         os.environ.pop("TREND_AGENT_REPORT_DIR", None)
+        os.environ.pop("ADMIN_API_KEY", None)
         self._tmp.cleanup()
 
     def _scan(self, mode="offline"):
         with redirect_stdout(io.StringIO()):  # run_offline 会打印大量过程日志
-            return self.client.post(f"/api/scan?mode={mode}")
+            return self.client.post(f"/api/scan?mode={mode}", headers={"X-Admin-Key": "test-key"})
 
     def test_healthz(self):
         r = self.client.get("/healthz")
@@ -74,14 +76,24 @@ class WebAPICase(unittest.TestCase):
     def test_feedback_valid_and_invalid(self):
         self._scan()
         ok = self.client.post("/api/feedback", json={
-            "full_name": "ollama/ollama", "signal": "up", "source": "test"})
+            "full_name": "ollama/ollama", "signal": "up", "source": "test"},
+            headers={"X-Admin-Key": "test-key"})
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(ok.json()["action"], "added")
 
         bad = self.client.post("/api/feedback", json={
-            "full_name": "ollama/ollama", "signal": "hate"})
+            "full_name": "ollama/ollama", "signal": "hate"},
+            headers={"X-Admin-Key": "test-key"})
         self.assertEqual(bad.status_code, 400)
         self.assertIn("非法信号", bad.json()["detail"])
+
+    def test_write_endpoints_require_admin_key(self):
+        # 无密钥头 → 401
+        r = self.client.post("/api/feedback", json={"full_name": "a/b", "signal": "up"})
+        self.assertEqual(r.status_code, 401)
+        # 错误密钥 → 401
+        r = self.client.post("/api/scan?mode=offline", headers={"X-Admin-Key": "wrong"})
+        self.assertEqual(r.status_code, 401)
 
     def test_flywheel_and_profile(self):
         self._scan()

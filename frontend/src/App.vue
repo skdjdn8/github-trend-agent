@@ -21,12 +21,15 @@ const {
   loading,
   scanning,
   error,
+  adminKey,
+  setAdminKey,
   load,
   scan,
   sendFeedback,
 } = useDashboard()
 
 const showIntro = ref(true)
+const showKeyInput = ref(false)
 
 onMounted(load)
 </script>
@@ -43,6 +46,17 @@ onMounted(load)
         <span style="font-size: 12px; color: var(--text-secondary)">
           {{ totalRepos }} 仓库 · {{ dailyDates.length }} 天数据
         </span>
+        <button :title="adminKey ? '已设置管理密钥' : '设置管理密钥(用于扫描/反馈)'" @click="showKeyInput = !showKeyInput">
+          {{ adminKey ? '🔑✓' : '🔑' }}
+        </button>
+        <input
+          v-if="showKeyInput"
+          v-model="adminKey"
+          type="password"
+          placeholder="管理密钥"
+          style="width: 120px"
+          @change="setAdminKey(adminKey)"
+        />
         <button class="primary" :disabled="scanning" @click="scan">
           {{ scanning ? '扫描中…' : dailyDates.length ? '重新扫描' : '扫描数据' }}
         </button>
