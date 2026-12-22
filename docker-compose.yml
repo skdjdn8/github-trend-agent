@@ -13,6 +13,10 @@ services:
       LLM_API_BASE: ${LLM_API_BASE:-}
       LLM_CHEAP_MODEL: ${LLM_CHEAP_MODEL:-}
       LLM_STRONG_MODEL: ${LLM_STRONG_MODEL:-}
+      # 推送通知(可选)
+      NOTIFY_CHANNEL: ${NOTIFY_CHANNEL:-}
+      SERVERCHAN_SEND_KEY: ${SERVERCHAN_SEND_KEY:-}
+      PUSHPLUS_TOKEN: ${PUSHPLUS_TOKEN:-}
     volumes:
       - trend_data:/app/data
     restart: unless-stopped

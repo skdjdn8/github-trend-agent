@@ -66,7 +66,26 @@ Windows 没有 openssl 的话，直接手打一串 30 位以上的随机字符�
   0 9 * * * cd ~/github-trend-agent && docker compose exec backend python main.py --top-n 20 --config llm_providers.json >> logs/cron.log 2>&1
   ```
 
-## 六、常见问题
+## 六、推送通知（可选，让"助手主动发给你"）
+
+想让项目每天跑完**自动把摘要推到你的微信**（而不是打开网页看），配一个通知渠道即可：
+
+- **Server酱**（推荐）：[sct.ftqq.com](https://sct.ftqq.com) 注册拿 `SendKey`，然后在 `.env` 里填：
+  ```
+  NOTIFY_CHANNEL=serverchan
+  SERVERCHAN_SEND_KEY=SCTxxxxxxxx
+  ```
+- **PushPlus**：[www.pushplus.plus](https://www.pushplus.plus) 注册拿 `token`，然后：
+  ```
+  NOTIFY_CHANNEL=pushplus
+  PUSHPLUS_TOKEN=xxxxxxxx
+  ```
+
+配置后，配合上面的「定时自动更新」，每天 09:00 扫描完就会收到一条微信推送，内容是当天「值得关注 + 新热点」的摘要。
+
+> 凭证同样只在你本地 `.env` 里，不进仓库、不上服务器。
+
+## 七、常见问题
 
 **Q：`docker compose up` 报端口被占用？**
 把 `docker-compose.yml` 里 `frontend` 的 `8080:80` 改成别的端口（如 `8090:80`）。

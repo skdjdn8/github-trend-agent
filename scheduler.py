@@ -23,6 +23,7 @@ import config
 import daily_report
 import flywheel
 import llm
+import notify
 import offline
 import storage
 import weekly
@@ -124,6 +125,35 @@ def _record(conn, cfg, now, task, status, detail, log_path=None):
     return {"task": task, "status": status, "detail": detail, "log": line}
 
 
+def _push_daily(conn, date, cfg, log_path=None):
+    """日报生成后推送摘要(未配置通知渠道则静默跳过)。"""
+    report = storage.get_daily_report(conn, date)
+    if not report:
+        return None
+    notifier = notify.get_notifier()
+    if not notifier.available():
+        log_line(cfg, f"通知跳过: {notifier.name} 未配置", log_path)
+        return None
+    title, content = notify.build_daily_digest(report)
+    result = notifier.send(title, content)
+    log_line(cfg, f"通知发送(channel={notifier.name}): {json.dumps(result, ensure_ascii=False)}", log_path)
+    return result
+
+
+def _push_weekly(conn, week, cfg, log_path=None):
+    report = storage.get_weekly_report(conn, week)
+    if not report:
+        return None
+    notifier = notify.get_notifier()
+    if not notifier.available():
+        log_line(cfg, f"通知跳过: {notifier.name} 未配置", log_path)
+        return None
+    title, content = notify.build_weekly_digest(report)
+    result = notifier.send(title, content)
+    log_line(cfg, f"通知发送(channel={notifier.name}): {json.dumps(result, ensure_ascii=False)}", log_path)
+    return result
+
+
 def _mark_daily(conn, now, status, detail):
     storage.set_profile(conn, STATE_DAILY_KEY, {
         "date": now.strftime("%Y-%m-%d"), "ran_at": _utc_now_iso(),
@@ -218,6 +248,7 @@ def run_daily_task(conn, db_path, now, cfg, log_path=None, offline_runner=None):
                 status = "error"
                 detail = {"error": f"{type(e).__name__}: {e}"}
     _mark_daily(conn, now, status, detail)
+    _push_daily(conn, date, cfg, log_path)
     return _record(conn, cfg, now, "daily", status, detail, log_path)
 
 
@@ -234,6 +265,7 @@ def run_weekly_task(conn, db_path, now, cfg, log_path=None):
         status = "error"
         detail = {"error": f"{type(e).__name__}: {e}"}
     _mark_weekly(conn, now, status, detail)
+    _push_weekly(conn, weekly.week_key(now.date()), cfg, log_path)
     return _record(conn, cfg, now, "weekly", status, detail, log_path)
 
 
