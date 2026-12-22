@@ -1,5 +1,7 @@
 # GitHub 趋势 Agent — v5 M3(真实路径 / DeepSeek 验证)
 
+> 🚀 **只是想用(不是开发)?→ [QUICKSTART.md](QUICKSTART.md)：3 分钟本地自托管，密钥只存在你自己电脑上。**
+
 核心链路:`T0 粗筛 → Tier1 元数据 → Tier2 深挖 → trend_score → gate 三态 → LLM 两级评判(pass)
 → daily 四栏 + weekly 周报 → 反馈/画像/飞轮 → 离线校准 → 调度`。
 纯标准库、零第三方依赖;不联网也能用 `--offline` / `--offline-m3` 跑通完整闭环(含 mock LLM、缓存、探索池、关注池、反馈、画像、飞轮、校准、调度)。
