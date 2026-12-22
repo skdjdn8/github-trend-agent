@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, defineAsyncComponent, defineComponent, h, ref, computed } from 'vue'
+import { onMounted, ref, computed } from 'vue'
 import StatTile from './components/StatTile.vue'
+import TrendChart from './components/TrendChart.vue'
 import DailyReport from './components/DailyReport.vue'
 import WeeklyTable from './components/WeeklyTable.vue'
 import MarketSignals from './components/MarketSignals.vue'
@@ -8,15 +9,6 @@ import ProfileCard from './components/ProfileCard.vue'
 import ErrorBoundary from './components/ErrorBoundary.vue'
 import { useDashboard } from './composables/useDashboard'
 import { errorText, errorKindLabel } from './lib/http'
-
-// ECharts ~500KB,拆成异步 chunk,不阻塞首屏关键路径(首屏仍有 h2 标题,图表异步渲染)
-const TrendChart = defineAsyncComponent({
-  loader: () => import('./components/TrendChart.vue'),
-  loadingComponent: defineComponent({
-    render: () => h('div', { style: 'width: 100%; height: 340px' }),
-  }),
-  delay: 150,
-})
 
 const {
   repos,
@@ -111,7 +103,7 @@ onMounted(load)
       <div class="grid">
         <div class="card span-2">
           <h2>最火项目 Top10 <span class="muted">按热度分排序</span></h2>
-          <TrendChart :repos="repos" />
+          <TrendChart :repos="repos" :descriptions="descriptions" />
         </div>
 
         <WeeklyTable v-if="weekly" :weekly="weekly" :descriptions="descriptions" />

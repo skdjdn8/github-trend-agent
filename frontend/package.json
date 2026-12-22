@@ -15,7 +15,6 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "echarts": "^6.1.0",
     "vue": "^3.5.48"
   },
   "devDependencies": {
