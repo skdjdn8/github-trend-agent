@@ -1,0 +1,289 @@
+"""GitHub 趋势 Agent — Web 服务层(FastAPI)。
+
+把已有 CLI 管线包装成 HTTP API,供前端(Vue)调用。核心逻辑(纯标准库、零依赖)零改动,
+本层只做:路由、JSON 序列化、DB 连接管理。仅本层引入 fastapi / uvicorn 依赖。
+
+运行:
+    python -m uvicorn app:app --host 127.0.0.1 --port 8000 --reload
+    (交互式 API 文档: http://127.0.0.1:8000/docs)
+
+端点:
+    GET  /healthz               就绪检查(不打印任何密钥)
+    GET  /api/overview          仓库列表 + 可用日期/周 + 计数(前端首页数据)
+    GET  /api/daily/{date}      某日 daily 报告(v5 四栏)
+    GET  /api/weekly/{week}     某周 weekly 报告(top10 + 主题 + 动量)
+    GET  /api/profile           用户画像(个性化偏好)
+    GET  /api/flywheel          飞轮计划(dry-run,不写库)
+    GET  /api/market            语言级市场信号
+    POST /api/feedback          记录一条用户反馈(up/down/star)
+    POST /api/scan              跑一次离线闭环,种演示数据(fixture + mock LLM,不联网)
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from datetime import datetime, timezone
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger("trend_agent.web")
+
+import config
+import daily_report
+import feedback
+import flywheel
+import llm
+import offline
+import profile as profile_mod
+import storage
+import weekly
+
+DB_ENV = "TREND_AGENT_DB"
+REPORT_DIR_ENV = "TREND_AGENT_REPORT_DIR"
+
+
+def _db_path() -> str:
+    return os.environ.get(DB_ENV) or storage.resolve_db_path(None)
+
+
+def _report_dir() -> str:
+    return os.environ.get(REPORT_DIR_ENV) or config.DEFAULT_REPORT_DIR
+
+
+def _cfg() -> config.AgentConfig:
+    return config.AgentConfig(db_path=_db_path(), report_dir=_report_dir())
+
+
+def _conn():
+    conn = storage.connect(_db_path())
+    storage.init_db(conn)
+    return conn
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _monday_of_week(week_str: str):
+    """'2026-W52' -> 该周周一的 date。"""
+    try:
+        return datetime.strptime(week_str + "-1", "%G-W%V-%u").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"非法 week 格式: {week_str!r}(应为 YYYY-Www)")
+
+
+app = FastAPI(
+    title="GitHub 趋势 Agent API",
+    version="1.0.0",
+    description=(
+        "发现新 GitHub 项目 → trend_score(热度)→ gate(就业价值三态)→ 两级 LLM 深判 "
+        "→ daily/weekly 报告 → 反馈/画像/飞轮/校准。本 API 复用纯标准库核心逻辑,零改动。"
+    ),
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """结构化请求日志:方法、路径、状态码、耗时(毫秒)。"""
+    start = time.perf_counter()
+    response = await call_next(request)
+    duration_ms = round((time.perf_counter() - start) * 1000, 1)
+    logger.info("%s %s -> %s (%sms)", request.method, request.url.path,
+                response.status_code, duration_ms)
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """兜底 500:记录完整堆栈,对外只返回一句话,不泄漏内部细节。"""
+    logger.exception("未处理异常 %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "内部错误"})
+
+
+class FeedbackIn(BaseModel):
+    full_name: str = Field(..., description="仓库全名,如 go/agent-kit")
+    signal: str = Field(..., description="up | down | star")
+    date: str | None = Field(None, description="YYYY-MM-DD,缺省今天")
+    dwell_ms: int | None = Field(None, ge=0, description="停留毫秒,可选")
+    source: str = Field("web", description="反馈来源,如实记录")
+
+
+@app.get("/healthz")
+def healthz():
+    """就绪检查:DB 是否可用 + 各表计数 + LLM 状态(不打印密钥)。"""
+    conn = _conn()
+    try:
+        counts = {}
+        for table in ("repos", "scores", "labels", "llm_judgments",
+                      "daily_reports", "weekly_reports", "flywheel_events"):
+            counts[table] = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+        provider = llm.get_provider(env=os.environ, mock=False, cfg=_cfg())
+        return {
+            "status": "ok",
+            "db_path": _db_path(),
+            "counts": counts,
+            "llm_status": llm.llm_status(provider),
+            "time": _now().isoformat(),
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/overview")
+def overview(limit: int | None = None, offset: int = 0):
+    """首页数据:仓库列表(带 trend_score/gate)+ 可用日期/周 + 市场信号。
+
+    limit/offset 用于仓库列表分页;默认返回全部(便于前端首屏)。
+    """
+    conn = _conn()
+    try:
+        repos = storage.list_repos(conn)
+        scores = storage.list_scores(conn)
+        daily_dates = sorted({s["date"] for s in scores})
+        weekly_weeks = sorted({weekly.week_key(d) for d in daily_dates})
+        scored = [
+            {
+                "full_name": r.get("full_name"),
+                "lang": r.get("lang"),
+                "lang_bucket": r.get("lang_bucket"),
+                "stars": r.get("stars"),
+                "forks": r.get("forks"),
+                "trend_score": r.get("trend_score"),
+                "gate_result": r.get("gate_result"),
+            }
+            for r in repos
+            if r.get("trend_score") is not None
+        ]
+        total = len(scored)
+        if limit is not None and limit > 0:
+            scored = scored[offset:offset + limit]
+        return {
+            "repos": scored,
+            "total_repos": total,
+            "daily_dates": daily_dates,
+            "weekly_weeks": weekly_weeks,
+            "market_signals": storage.get_market_signals(conn),
+        }
+    finally:
+        conn.close()
+
+
+@app.get("/api/daily/{date}")
+def get_daily(date: str):
+    """某日 daily 报告(四栏);已存在则幂等复用,否则现场生成。"""
+    conn = _conn()
+    try:
+        report = daily_report.generate_daily(
+            conn, date, cfg=_cfg(), report_dir=_report_dir())
+        return report
+    finally:
+        conn.close()
+
+
+@app.get("/api/weekly/{week}")
+def get_weekly(week: str):
+    """某周 weekly 报告(top10 + 主题 + 动量);week 形如 2026-W52。"""
+    conn = _conn()
+    try:
+        monday = _monday_of_week(week)
+        report = weekly.generate_weekly(conn, monday, cfg=_cfg(), report_dir=_report_dir())
+        return report
+    finally:
+        conn.close()
+
+
+@app.get("/api/profile")
+def get_profile():
+    conn = _conn()
+    try:
+        return profile_mod.get_profile(conn) or {"present": False}
+    finally:
+        conn.close()
+
+
+@app.get("/api/flywheel")
+def get_flywheel(date: str | None = None):
+    """飞轮计划(dry-run,不写库):晋升/降级/淘汰 + 探索预算变化。"""
+    conn = _conn()
+    try:
+        return flywheel.evaluate(conn, date=date, cfg=_cfg())
+    finally:
+        conn.close()
+
+
+@app.get("/api/market")
+def get_market():
+    conn = _conn()
+    try:
+        return storage.get_market_signals(conn)
+    finally:
+        conn.close()
+
+
+@app.post("/api/feedback")
+def post_feedback(item: FeedbackIn):
+    """记录一条用户反馈(up/down/star),幂等去重,source 如实落库。"""
+    conn = _conn()
+    try:
+        try:
+            result = feedback.record(
+                conn, item.full_name, item.signal,
+                date=item.date, dwell_ms=item.dwell_ms, source=item.source)
+        except feedback.FeedbackError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return result
+    finally:
+        conn.close()
+
+
+@app.post("/api/scan")
+def scan(mode: str = "m3"):
+    """跑一次离线闭环,种演示数据(全部 fixture + mock LLM,不联网、不伪造真实结果)。"""
+    cfg = _cfg()
+    now = _now()
+    seed_data = _seed()
+    try:
+        if mode == "m3":
+            rc = offline.run_offline_m3(cfg, now, seed_data=seed_data)
+        else:
+            rc = offline.run_offline(cfg, now, seed_data=seed_data)
+    except Exception as e:  # 演示数据失败不崩服务,如实返回错误
+        raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {e}")
+    conn = _conn()
+    try:
+        daily_dates = sorted({s["date"] for s in storage.list_scores(conn)})
+        return {
+            "rc": rc,
+            "mode": mode,
+            "note": "离线闭环(fixture + mock LLM),非真实数据/非真实 LLM",
+            "db_path": _db_path(),
+            "daily_dates": daily_dates,
+            "weekly_weeks": sorted({weekly.week_key(d) for d in daily_dates}),
+        }
+    finally:
+        conn.close()
+
+
+def _seed():
+    """读取市场信号 seed(语言级 demand 信号)。"""
+    seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "market_signal_seed.json")
+    with open(seed_path, encoding="utf-8") as f:
+        import json
+        return json.load(f)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host="127.0.0.1", port=8000, reload=True)

@@ -1,0 +1,6 @@
+# Web 服务层依赖（核心管线仍为纯标准库、零依赖）
+# 仅 app.py 这一层引入；安装：python -m pip install -r requirements-web.txt
+fastapi>=0.110
+uvicorn>=0.27
+# TestClient 契约测试所需（test_app.py）
+httpx>=0.27

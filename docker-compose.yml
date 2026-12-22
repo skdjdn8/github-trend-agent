@@ -1,0 +1,27 @@
+services:
+  backend:
+    build: .
+    environment:
+      TREND_AGENT_DB: /app/data/trend_agent.db
+      TREND_AGENT_REPORT_DIR: /app/logs/reports
+    volumes:
+      - trend_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  trend_data:

@@ -131,7 +131,10 @@ class TestRateLimit(unittest.TestCase):
         err = main.GhError("GitHub 限流 HTTP 403 rate limit exceeded: remaining=0 url=x",
                            status=403, remaining="0")
         out, errbuf = io.StringIO(), io.StringIO()
-        with mock.patch.object(main, "gh_rate_limit", return_value={"core": {}, "search": {}}), \
+        # 隔离 GH_TOKEN/LLM_API_KEY:否则本机真实 token 会让 main 走 GraphQL 分支,破坏 mock 语义
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "LLM_API_KEY")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(main, "gh_rate_limit", return_value={"core": {}, "search": {}}), \
              mock.patch.object(main, "tier0_search", side_effect=err), \
              redirect_stdout(out), redirect_stderr(errbuf):
             rc = main.main([])
@@ -143,7 +146,10 @@ class TestRateLimit(unittest.TestCase):
         err = main.GhError("GitHub 限流 HTTP 403: remaining=0", status=403, remaining="0")
         cands = [{"full_name": f"a/r{i}"} for i in range(3)]
         out, errbuf = io.StringIO(), io.StringIO()
-        with mock.patch.object(main, "gh_rate_limit", return_value={"core": {}, "search": {}}), \
+        # 隔离 GH_TOKEN/LLM_API_KEY:否则本机真实 token 会让 main 走 GraphQL 分支,绕开被 mock 的 tier1_meta
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "LLM_API_KEY")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(main, "gh_rate_limit", return_value={"core": {}, "search": {}}), \
              mock.patch.object(main, "tier0_search", return_value=cands), \
              mock.patch.object(main, "tier1_meta", side_effect=err) as t1, \
              mock.patch.object(main.time, "sleep"), \

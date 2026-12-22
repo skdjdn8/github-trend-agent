@@ -2,8 +2,7 @@
 
 - seed 导入 DB:保留 level/source/updated_at;DB 非空时以 DB 为准(不覆盖手工更新)。
 - 可插拔锚定源适配器接口:默认不启用任何外部源。真实 JD / 采用数据源尚未接入,
-  不在此伪造;libraries.io 仅作为 dependents 适配器在 LIBRARIES_IO_API_KEY 存在时启用
-  (见 adapters.py)。
+  不在此伪造;生产采用(dependents)数据源见 adapters.py(当前为 github_html 近似适配器)。
 """
 import json
 import os

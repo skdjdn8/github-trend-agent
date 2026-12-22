@@ -1,4 +1,4 @@
-"""外部数据源适配器测试:libraries.io 优先级 + GitHub dependents 抓取解析。"""
+"""外部数据源适配器测试:GitHub dependents 抓取解析与优先级。"""
 import unittest
 
 import adapters
@@ -14,9 +14,7 @@ def _html_used_by(count="42"):
 
 
 class AdaptersCase(unittest.TestCase):
-    def test_priority_libraries_io_over_github_over_null(self):
-        lib = adapters.get_dependents_adapter(env={"LIBRARIES_IO_API_KEY": "k", "GH_TOKEN": "t"})
-        self.assertEqual(lib.name, "libraries.io")
+    def test_priority_github_html_over_null(self):
         gh = adapters.get_dependents_adapter(env={"GH_TOKEN": "t"})
         self.assertEqual(gh.name, "github_html")
         self.assertTrue(gh.configured())

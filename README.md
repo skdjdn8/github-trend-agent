@@ -8,7 +8,7 @@
 > 真实 LLM 判断或真实采用数据。2026-12-21 已用真实 `GH_TOKEN`(Token 路径 Tier1 GraphQL 4/4)与 DeepSeek
 > (`deepseek-flash` cheap / `deepseek-v4-pro` strong)完成真实两级 LLM + 真实数据验证;多 provider 底座、
 > 真实路径持久化、`--doctor`、`--review`、Windows 定时任务见 `REPORT.md` 迭代 #7/#8/#9。
-> 仍缺权威 adoption 数据源(libraries.io)、真实 JD 提及数据源、真实用户反馈/人工复核样本。
+> 仍缺权威 adoption 数据源、真实 JD 提及数据源、真实用户反馈/人工复核样本。libraries.io 已于 2025 年关停并移除。
 
 ## 运行
 
@@ -109,7 +109,7 @@ python main.py --review --config llm_providers.json --db data/trend_agent.db --d
 | `LLM_CHEAP_MODEL` / `LLM_STRONG_MODEL` | 便宜/强模型名(默认 `gpt-4o-mini` / `gpt-4o`) |
 | `LLM_MAX_RETRIES` / `LLM_TIMEOUT` | 校验/调用失败重试次数(默认 1)与超时秒数(默认 30) |
 | `DAILY_NEW_FACES` / `DAILY_FAMILIAR` / `DAILY_EXPLORE` | daily 配额覆盖(默认 5 / 3 / 2) |
-| `ADOPTION_MIN_DEPENDENTS` / `ADOPTION_MIN_DOWNLOADS` | 生产采用门槛(默认 10 / 1000) |
+| `ADOPTION_MIN_DEPENDENTS` / `ADOPTION_MIN_DOWNLOADS` | 生产采用门槛(默认 1 / 1000;dependents 已按 github_html 口径重校,见 config.py) |
 | `FLYWHEEL_WINDOW_DAYS` / `FLYWHEEL_PROMOTE_MIN_POSITIVE` / `FLYWHEEL_NEGATIVE_ELIMINATE` / `FLYWHEEL_IDLE_DAYS` | 飞轮规则覆盖 |
 | `CALIBRATION_MIN_SAMPLES` | 离线校准最少样本数(默认 8) |
 | `SCHEDULER_DAILY_TIME` / `SCHEDULER_WEEKLY_DAY` / `SCHEDULER_WEEKLY_TIME` / `SCHEDULER_LOG_PATH` | 调度配置(默认 `09:00` / `sun` / `10:00` / `logs/scheduler.log`) |
@@ -351,10 +351,15 @@ schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
 - demand:`market_signal_table` 语言级 `level`(按 GitHub `language` 原样匹配)。`rising/neutral`→`pass`;
   `declining` 无采用→`fail`;栈缺失或 `updated_at` 过期(>30d)→`unknown`。
 - adoption:`dependents ≥ adoption_min_dependents` 或 `downloads ≥ adoption_min_downloads` → `pass`。
-  默认 10 / 1000 为保守占位,尚未用真实数据校准。
-- adoption 数据源:`adapters.py` 优先级 libraries.io(`LIBRARIES_IO_API_KEY`) > GitHub dependents 页 HTML
-  (`GH_TOKEN`,`source=github_html`,approximate) > unavailable。GitHub 没有公开 REST 给出 dependents 数量,
-  故 `github_html` 只是近似值;权威计数仍建议 libraries.io。解析失败返回 None,不伪造 0。
+  默认 1 / 1000。两条腿对新仓库(<90d)行为不同(2026-12-22 实测 30 个真实 trending 仓库):
+  - dependents(GitHub "Used by" 口径)新仓库≈0,分布 0/1-9/≥10 = 27/3/0,原阈值 10 不可达,已下调为 1
+    ("至少一个真实依赖方");该腿对新仓库基本失效。
+  - downloads(release asset 下载求和)独立且活跃,≥1000 命中约 17/30(含疑似刷量样本),阈值仍需单独校准。
+  因此 gate 对新增仓库的 adoption 主要靠 downloads 腿,declining 的救生亦然。
+- adoption 数据源:`adapters.py` 用 GitHub dependents 页 HTML(`GH_TOKEN`,`source=github_html`,approximate);
+  GitHub 没有公开 REST 给出 dependents 数量,故为近似值。原 libraries.io 适配器已于 2025 年移除(服务被
+  Sonar/Tidelift 收购后关停);权威替代(deps.dev / ecosyste.ms)按包名索引,需 repo→包名 映射,留待接入。
+  解析失败返回 None,不伪造 0。
 - 缺失数据为 `None`(不伪造 0),`None` 不满足 adoption 门槛。
 
 ## trend_score 缺失/边界口径
@@ -379,7 +384,7 @@ fixture → 评分 → mock LLM → day0 daily/weekly → 反馈 fixture(`source
 
 - 已做真实 LLM 验证(2026-12-21,DeepSeek)与真实 GitHub token 抓取:token 路径(Tier1 GraphQL 4/4)已验证;
   真实路径 scores/gate 持久化、scheduler token 分支 daily、LLM 底座、`--doctor`、`--review`、Windows 定时任务已补齐。
-- 仍缺:真实 JD 提及数据源;权威 adoption 数据源(libraries.io 或 GitHub 端点口径);真实用户反馈/人工复核样本
-  (labels 目前仍是 fixture);长期无人值守调度(Scheduled Task 以当前用户 Interactive 运行,需登录)。
+- 仍缺:真实 JD 提及数据源;权威 adoption 数据源(现仅有 `github_html` 近似,权威计数待接 deps.dev / ecosyste.ms);
+  真实用户反馈/人工复核样本(labels 目前仍是 fixture);长期无人值守调度(Scheduled Task 以当前用户 Interactive 运行,需登录)。
 - 画像/校准基于本地少量 labels(离线闭环为 fixture),**不是真实大样本画像**,校准权重可能过拟合,默认不启用。
 - Windows 定时任务由 `windows_scheduler_register.ps1` 注册(本机 2026-12-21 已注册 Daily/Weekly)。

@@ -1,18 +1,21 @@
-"""可插拔外部数据源适配器。
+"""可插拔外部数据源适配器(生产采用 dependents 数据源)。
 
-- DependentsAdapter:生产采用(dependents)数据源;默认未配置,仅当环境变量
-  LIBRARIES_IO_API_KEY 存在时才启用 libraries.io。
+- DependentsAdapter:统一 fetch(full_name) 接口,返回 {dependents, source, available, error}。
+- GitHubDependentsAdapter(github_html):抓 GitHub network/dependents 页的 "Repositories/Used by"
+  计数,有 GH_TOKEN 时启用;解析失败返回缺失,不伪造 0。GitHub 无公开 REST 给出 dependents
+  数量,故为近似值。
+- 历史:libraries.io 适配器已于 2025 年移除 —— 该服务被 Sonar/Tidelift 收购后关停,
+  无法再注册或获取新 API key(主页/文档/注册页均重定向或 403)。替代方向(deps.dev /
+  ecosyste.ms)按「包名」而非 GitHub 仓库索引,需先做 repo → 包名 映射,留待后续接入。
 - 密钥只从环境变量读取,不写入文件、不打印到日志/错误信息。
 """
-import json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
 
-ENV_LIBRARIES_IO_KEY = "LIBRARIES_IO_API_KEY"
 ENV_GH_TOKEN = "GH_TOKEN"
-LIBRARIES_IO_BASE = "https://libraries.io/api"
 GITHUB_DEPENDENTS_URL = "https://github.com/{owner}/{name}/network/dependents"
 
 
@@ -34,78 +37,30 @@ class NullDependentsAdapter(DependentsAdapter):
             "dependents": None,
             "source": "unavailable",
             "available": False,
-            "error": "未配置依赖方数据源(设置 LIBRARIES_IO_API_KEY 启用 libraries.io)",
+            "error": "未配置依赖方数据源(设置 GH_TOKEN 启用 github_html 近似适配器)",
         }
 
 
-def _default_http_get(url):
-    req = urllib.request.Request(url, headers={"Accept": "application/json",
-                                               "User-Agent": "trend-agent-v5"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read() or b"{}")
-
-
-def _parse_dependents_payload(payload):
-    if isinstance(payload, list):
-        return len(payload)
-    if isinstance(payload, dict):
-        for key in ("total", "dependents", "count"):
-            v = payload.get(key)
-            if isinstance(v, int) and not isinstance(v, bool):
-                return v
-        results = payload.get("results")
-        if isinstance(results, list):
-            return len(results)
-    return None
-
-
-class LibrariesIoAdapter(DependentsAdapter):
-    """libraries.io dependents 适配器(默认关闭,需环境变量 key)。"""
-    name = "libraries.io"
-
-    def __init__(self, api_key=None, get_fn=None, base_url=LIBRARIES_IO_BASE, env=None):
-        env = os.environ if env is None else env
-        self._api_key = api_key if api_key is not None else env.get(ENV_LIBRARIES_IO_KEY)
-        self._get = get_fn or _default_http_get
-        self._base_url = base_url
-
-    def configured(self):
-        return bool(self._api_key)
-
-    def fetch(self, full_name):
-        if not self.configured():
-            return {
-                "dependents": None, "source": "libraries.io", "available": False,
-                "error": "libraries.io 未配置(缺少环境变量 LIBRARIES_IO_API_KEY)",
-            }
-        if not isinstance(full_name, str) or "/" not in full_name:
-            return {"dependents": None, "source": "libraries.io", "available": False,
-                    "error": f"非法 repo: {full_name!r}"}
-        owner, name = full_name.split("/", 1)
-        qs = urllib.parse.urlencode({"api_key": self._api_key, "per_page": 100})
-        url = f"{self._base_url}/github/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}/dependents?{qs}"
+def _fetch_dependents_html(url, token, retries=2):
+    """抓 dependents 页;瞬时网络错误(SSL 握手超时等)指数退避重试,HTTP 4xx/5xx 不重试。"""
+    last_err = None
+    for attempt in range(retries + 1):
+        headers = {"Accept": "text/html", "User-Agent": "trend-agent-v5"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, headers=headers)
         try:
-            payload = self._get(url)
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read()
+            return raw.decode("utf-8", "replace")
+        except urllib.error.HTTPError:
+            raise  # 明确的 HTTP 错误(404 等)不重试
         except Exception as e:
-            # 不把含 api_key 的 URL 带进错误信息
-            code = getattr(e, "code", None)
-            msg = f"libraries.io 请求失败 HTTP {code}" if code else "libraries.io 请求失败"
-            return {"dependents": None, "source": "libraries.io", "available": False, "error": msg}
-        count = _parse_dependents_payload(payload)
-        if count is None:
-            return {"dependents": None, "source": "libraries.io", "available": False,
-                    "error": "libraries.io 响应无法解析 dependents 数量"}
-        return {"dependents": count, "source": "libraries.io", "available": True, "error": None}
-
-
-def _fetch_dependents_html(url, token):
-    headers = {"Accept": "text/html", "User-Agent": "trend-agent-v5"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as r:
-        raw = r.read()
-    return raw.decode("utf-8", "replace")
+            last_err = e
+            if attempt < retries:
+                time.sleep(1.0 * (2 ** attempt))
+                continue
+    raise last_err
 
 
 def _parse_github_dependents(html):
@@ -140,7 +95,7 @@ class GitHubDependentsAdapter(DependentsAdapter):
     """GitHub dependents 页抓取(approximate;有 GH_TOKEN 时启用)。
 
     GitHub 没有公开 REST 端点给出 dependents 数量,这里抓 network/dependents 页的
-    "Repositories" 计数;解析失败返回缺失,不伪造 0。真实权威计数仍建议 libraries.io。
+    "Repositories" 计数;解析失败返回缺失,不伪造 0。
     """
 
     name = "github_html"
@@ -176,11 +131,12 @@ class GitHubDependentsAdapter(DependentsAdapter):
         return {"dependents": count, "source": self.name, "available": True, "error": None}
 
 
-def get_dependents_adapter(env=None, get_fn=None, html_fn=None):
-    """按环境变量选择适配器;优先级 libraries.io > github_html(GH_TOKEN)> null。"""
+def get_dependents_adapter(env=None, html_fn=None):
+    """按环境变量选择适配器:github_html(GH_TOKEN)> null。
+
+    libraries.io 已于 2025 年移除(服务关停,见模块 docstring)。
+    """
     env = os.environ if env is None else env
-    if env.get(ENV_LIBRARIES_IO_KEY):
-        return LibrariesIoAdapter(get_fn=get_fn, env=env)
     if env.get(ENV_GH_TOKEN):
         return GitHubDependentsAdapter(html_fn=html_fn, env=env)
     return NullDependentsAdapter()

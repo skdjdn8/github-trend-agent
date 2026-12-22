@@ -1,0 +1,36 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  python-tests:
+    name: Python 测试（核心 + Web）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # 核心管线零依赖;Web 层契约测试(test_app.py)需要 fastapi/uvicorn/httpx
+      - name: 安装 Web 层依赖
+        run: pip install -r requirements-web.txt
+      - name: 运行全部测试
+        run: python -W ignore -m unittest -q
+
+  frontend-build:
+    name: 前端构建（Vite）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装依赖
+        run: npm ci
+      - name: 构建
+        run: npm run build

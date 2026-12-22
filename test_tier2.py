@@ -161,39 +161,11 @@ class TestDependentsAdapters(unittest.TestCase):
         self.assertIsNone(res["dependents"])
         self.assertFalse(res["available"])
 
-    def test_get_adapter_only_enabled_with_env_key(self):
+    def test_get_adapter_enabled_only_with_gh_token(self):
         self.assertIsInstance(adapters.get_dependents_adapter(env={}), adapters.NullDependentsAdapter)
-        a = adapters.get_dependents_adapter(env={"LIBRARIES_IO_API_KEY": "secret"})
-        self.assertIsInstance(a, adapters.LibrariesIoAdapter)
+        a = adapters.get_dependents_adapter(env={"GH_TOKEN": "secret"})
+        self.assertIsInstance(a, adapters.GitHubDependentsAdapter)
         self.assertTrue(a.configured())
-
-    def test_libraries_io_adapter_parses_and_hides_key(self):
-        seen = []
-        def fake_get(url):
-            seen.append(url)
-            return [{"name": "dep1"}, {"name": "dep2"}]
-        a = adapters.LibrariesIoAdapter(api_key="secret-key", get_fn=fake_get)
-        res = a.fetch("a/r")
-        self.assertEqual(res["dependents"], 2)
-        self.assertTrue(res["available"])
-        self.assertIn("api_key=secret-key", seen[0])
-        self.assertNotIn("secret-key", str(res))
-        # dict total 形式
-        a2 = adapters.LibrariesIoAdapter(api_key="k", get_fn=lambda url: {"total": 7})
-        self.assertEqual(a2.fetch("a/r")["dependents"], 7)
-        # 未配置时不发请求
-        calls = []
-        a3 = adapters.LibrariesIoAdapter(api_key="", get_fn=lambda url: calls.append(url))
-        res3 = a3.fetch("a/r")
-        self.assertIsNone(res3["dependents"])
-        self.assertEqual(calls, [])
-        # 请求异常优雅降级且不泄露 key
-        def boom(url):
-            raise RuntimeError("failed " + url)
-        a4 = adapters.LibrariesIoAdapter(api_key="secret-key", get_fn=boom)
-        res4 = a4.fetch("a/r")
-        self.assertIsNone(res4["dependents"])
-        self.assertNotIn("secret-key", res4["error"])
 
     def test_tier2_persisted_into_snapshot(self):
         with tempfile.TemporaryDirectory() as td:
@@ -204,7 +176,7 @@ class TestDependentsAdapters(unittest.TestCase):
                          "stargazers_count": 100, "forks_count": 1}]
                 t2 = {"unique_contributors": 4, "commits_30d": 9, "issue_close_rate": 0.5,
                       "issue_response_hours": 12.0, "release_count": 1, "downloads": 300,
-                      "dependents": 5, "dependents_source": "libraries.io", "readme_chars": 100,
+                      "dependents": 5, "dependents_source": "github_html", "readme_chars": 100,
                       "missing": [], "errors": {}}
                 pipeline.record_tier1(conn, rows, NOW, tier2_by_name={"a/r": t2})
                 snap = storage.get_snapshot(conn, 1, "2026-12-21")

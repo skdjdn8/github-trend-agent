@@ -52,7 +52,7 @@ class TestSeedAndAnchors(unittest.TestCase):
         self.assertEqual(anchors.enabled_anchors(env={}), [])
         self.assertEqual(anchors.apply_anchor_sources(self.conn, env={}), 0)
         self.assertFalse(anchors.NullAnchorSource().enabled({}))
-        # libraries.io dependents 适配器默认关闭
+        # dependents 适配器默认关闭(无 GH_TOKEN 时)
         self.assertIsInstance(adapters.get_dependents_adapter(env={}), adapters.NullDependentsAdapter)
 
     def test_json_snapshot_anchor_only_when_path_given(self):

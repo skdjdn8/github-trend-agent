@@ -1,0 +1,106 @@
+<script setup>
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import * as echarts from 'echarts/core'
+import { BarChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+
+const props = defineProps({
+  repos: { type: Array, default: () => [] },
+})
+
+const el = ref(null)
+let chart = null
+let darkQuery = null
+let onResize = null
+
+// 单色系(sequential 的锚点蓝):浅/深两套,由系统主题切换。文字/轴/网格用墨色 token。
+const LIGHT = { text: '#666666', grid: '#e7e7e7', axis: '#c2c2c2', bar: '#257de0', name: '#191919' }
+const DARK = { text: '#9c9c9c', grid: '#303030', axis: '#474747', bar: '#338ced', name: '#efefef' }
+
+function isDark() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+}
+
+function render() {
+  if (!chart) return
+  const c = isDark() ? DARK : LIGHT
+  // 排名水平条形:趋势分降序、最大在上
+  const top = [...props.repos]
+    .filter((r) => r.trend_score != null)
+    .sort((a, b) => b.trend_score - a.trend_score)
+    .slice(0, 10)
+    .reverse()
+
+  chart.setOption({
+    grid: { left: 8, right: 60, top: 8, bottom: 8, containLabel: true },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: isDark() ? '#191919' : '#ffffff',
+      borderColor: isDark() ? '#303030' : '#e7e7e7',
+      textStyle: { color: isDark() ? '#efefef' : '#191919' },
+      formatter: (params) => {
+        const p = params[0]
+        const r = top[p.dataIndex]
+        const lang = r.lang ? `<br/>语言: ${r.lang}` : ''
+        return `<b>${r.full_name}</b><br/>trend_score: ${r.trend_score.toFixed(4)}` +
+          `<br/>gate: ${r.gate_result}<br/>stars: ${r.stars}${lang}`
+      },
+    },
+    xAxis: {
+      type: 'value',
+      min: 0,
+      max: 1,
+      axisLabel: { color: c.text, fontSize: 11 },
+      splitLine: { lineStyle: { color: c.grid, width: 1 } },
+      axisLine: { lineStyle: { color: c.axis } },
+    },
+    yAxis: {
+      type: 'category',
+      data: top.map((r) => r.full_name),
+      axisLabel: { color: c.name, fontSize: 12, width: 130, overflow: 'truncate' },
+      axisLine: { lineStyle: { color: c.axis } },
+      axisTick: { show: false },
+    },
+    series: [
+      {
+        type: 'bar',
+        data: top.map((r) => r.trend_score),
+        barWidth: 16, // 细条,<=24px
+        itemStyle: { color: c.bar, borderRadius: [0, 4, 4, 0] }, // 数据端圆角,基线端直角
+        label: {
+          show: true,
+          position: 'right',
+          color: c.text,
+          fontSize: 11,
+          formatter: (p) => Number(p.value).toFixed(3),
+        },
+      },
+    ],
+  })
+}
+
+onMounted(() => {
+  chart = echarts.init(el.value)
+  render()
+  darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
+  darkQuery.addEventListener('change', render)
+  onResize = () => chart && chart.resize()
+  window.addEventListener('resize', onResize)
+})
+
+onBeforeUnmount(() => {
+  if (darkQuery) darkQuery.removeEventListener('change', render)
+  if (onResize) window.removeEventListener('resize', onResize)
+  if (chart) { chart.dispose(); chart = null }
+})
+
+watch(() => props.repos, render, { deep: true })
+</script>
+
+<template>
+  <div ref="el" style="width: 100%; height: 340px"></div>
+</template>

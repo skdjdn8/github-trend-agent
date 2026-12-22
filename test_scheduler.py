@@ -237,11 +237,13 @@ class SchedulerCase(unittest.TestCase):
         self.assertEqual([r["task"] for r in res["results"]], ["flywheel", "calibrate"])
         self.assertEqual(res["results"][1]["status"], "pending")
         # run_now 忽略 due(07:00 早于 09:00 仍执行)
-        res2 = scheduler.run_now(self.db, now=datetime(2026, 12, 21, 7, 0), cfg=self.cfg,
-                                 tasks=["daily"], log_path=self.log_path)
+        # run_now 忽略 due(07:00 早于 09:00 仍执行);隔离 GH_TOKEN/LLM_API_KEY,避免触发真实 GitHub 扫描
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "LLM_API_KEY")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            res2 = scheduler.run_now(self.db, now=datetime(2026, 12, 21, 7, 0), cfg=self.cfg,
+                                     tasks=["daily"], log_path=self.log_path)
         self.assertEqual(res2["results"][0]["task"], "daily")
         # loop 单次迭代(不真实等待)
-        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "LLM_API_KEY")}
         with mock.patch.dict(os.environ, env, clear=True):
             res3 = scheduler.loop(self.db, cfg=self.cfg, interval=9999,
                                   log_path=self.log_path, max_iterations=1,

@@ -93,12 +93,12 @@ class TestReposAndSnapshots(TempDbCase):
         self.assertIsNone(snap["downloads"])
         self.assertIsNone(snap["issue_close_rate"])
         storage.write_snapshot(self.conn, rid, "2026-12-21", 10, tier2={
-            "dependents": 7, "dependents_source": "libraries.io", "downloads": 300,
+            "dependents": 7, "dependents_source": "github_html", "downloads": 300,
             "unique_contributors": 4, "issue_close_rate": 0.5,
         })
         snap = storage.get_snapshot(self.conn, rid, "2026-12-21")
         self.assertEqual(snap["dependents"], 7)
-        self.assertEqual(snap["dependents_source"], "libraries.io")
+        self.assertEqual(snap["dependents_source"], "github_html")
         self.assertEqual(snap["tier2"]["unique_contributors"], 4)
 
     def test_load_repo_history(self):

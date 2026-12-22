@@ -254,6 +254,9 @@ def connect(db_path):
     conn = sqlite3.connect(db_path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    if db_path != ":memory:":
+        # WAL:读写不互相阻塞,更贴合 Web 服务"短连接/多读少写"的访问模式
+        conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 

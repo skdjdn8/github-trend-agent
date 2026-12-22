@@ -5,7 +5,11 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 
 # 保守默认值,均待真实数据校准(见 REPORT.md)
-DEFAULT_ADOPTION_MIN_DEPENDENTS = 10
+# adoption_min_dependents 已于 2026-12-22 重校:libraries.io 关停后改为 github_html("Used by
+# repositories")口径。实测 30 个真实 trending 仓库(created<=90d, stars 200..5000)中 0 个
+# dependents>=10(27 个为 0、3 个为 1-2),原默认 10 在新口径下不可达,故下调为 1
+# ("至少有一个真实依赖方")。downloads 仍为占位值,未用真实数据校准。
+DEFAULT_ADOPTION_MIN_DEPENDENTS = 1
 DEFAULT_ADOPTION_MIN_DOWNLOADS = 1000
 DEFAULT_TOP_N = 40
 DEFAULT_TIER2_N = 30

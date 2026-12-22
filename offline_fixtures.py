@@ -104,7 +104,7 @@ def build(now):
         "sys/cpp-db": _t2(20, 900, 14, 0.55, 40, 2, 3500, commits_30d=50, issues_total=22),
         "sys/cpp-net": _t2(None, 150, 3, 0.5, 15, 1, 1100, commits_30d=12, issues_total=4),
         "legacy/php-cms": _t2(25, 5000, 15, 0.6, 25, 3, 4500, commits_30d=40, issues_total=18),
-        "legacy/php-blog": _t2(2, 50, 2, 0.4, 60, 0, 600, commits_30d=8, issues_total=5),
+        "legacy/php-blog": _t2(0, 50, 2, 0.4, 60, 0, 600, commits_30d=8, issues_total=5),
     }
     # LLM 缓存 key 所需元数据(README SHA / 最新 commit SHA):fixture 确定性生成
     for name, d in tier2_by_name.items():
@@ -151,7 +151,7 @@ def build(now):
             3: {"stars": 850},
         },
         "legacy/php-blog": {
-            30: {"stars": 200, "dependents": 2, "downloads": 50},
+            30: {"stars": 200, "dependents": 0, "downloads": 50},
             7: {"stars": 240},
             3: {"stars": 250},
         },
