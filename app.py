@@ -311,31 +311,51 @@ def post_feedback(item: FeedbackIn):
 
 
 @app.post("/api/scan", dependencies=[Depends(require_admin)])
-def scan(mode: str = "m3"):
-    """跑一次离线闭环,种演示数据(全部 fixture + mock LLM,不联网、不伪造真实结果)。"""
+def scan(mode: str = "auto"):
+    """扫描入口。
+
+    - mode="real"     强制真实 GitHub 扫描(无 GH_TOKEN 报 400)
+    - mode="offline"/"m3"  强制离线演示(fixture + mock LLM)
+    - mode="auto"(默认)  有 GH_TOKEN 跑真实,否则降级离线(明确标注)
+    """
     cfg = _cfg()
     now = _now()
+    token = os.environ.get("GH_TOKEN")
+
+    def _summary(rc: int, smode: str, note: str):
+        conn = _conn()
+        try:
+            daily_dates = sorted({s["date"] for s in storage.list_scores(conn)})
+            return {
+                "rc": rc,
+                "mode": smode,
+                "note": note,
+                "db_path": _db_path(),
+                "daily_dates": daily_dates,
+                "weekly_weeks": sorted({weekly.week_key(d) for d in daily_dates}),
+            }
+        finally:
+            conn.close()
+
+    do_real = (mode == "real") or (mode not in ("offline", "m3") and bool(token))
+    if do_real:
+        if not token:
+            raise HTTPException(status_code=400, detail="未配置 GH_TOKEN,无法真实扫描")
+        try:
+            import main as main_mod
+            rc = main_mod._run_real(cfg, now)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"真实扫描失败: {type(e).__name__}: {e}")
+        return _summary(rc, "real", "真实 GitHub 扫描(GH_TOKEN 已配置)")
+
+    # 离线降级(明确标注,不冒充真实数据)
     seed_data = _seed()
     try:
-        if mode == "m3":
-            rc = offline.run_offline_m3(cfg, now, seed_data=seed_data)
-        else:
-            rc = offline.run_offline(cfg, now, seed_data=seed_data)
-    except Exception as e:  # 演示数据失败不崩服务,如实返回错误
+        rc = offline.run_offline_m3(cfg, now, seed_data=seed_data) if mode == "m3" \
+            else offline.run_offline(cfg, now, seed_data=seed_data)
+    except Exception as e:
         raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {e}")
-    conn = _conn()
-    try:
-        daily_dates = sorted({s["date"] for s in storage.list_scores(conn)})
-        return {
-            "rc": rc,
-            "mode": mode,
-            "note": "离线闭环(fixture + mock LLM),非真实数据/非真实 LLM",
-            "db_path": _db_path(),
-            "daily_dates": daily_dates,
-            "weekly_weeks": sorted({weekly.week_key(d) for d in daily_dates}),
-        }
-    finally:
-        conn.close()
+    return _summary(rc, "offline", "离线演示数据(未配置 GH_TOKEN 或显式 offline);配置 GH_TOKEN 后跑真实扫描")
 
 
 def _seed():

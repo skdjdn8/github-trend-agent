@@ -95,6 +95,22 @@ class WebAPICase(unittest.TestCase):
         r = self.client.post("/api/scan?mode=offline", headers={"X-Admin-Key": "wrong"})
         self.assertEqual(r.status_code, 401)
 
+    def test_scan_real_without_token_returns_400(self):
+        token = os.environ.pop("GH_TOKEN", None)
+        try:
+            r = self.client.post("/api/scan?mode=real", headers={"X-Admin-Key": "test-key"})
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("GH_TOKEN", r.json()["detail"])
+        finally:
+            if token is not None:
+                os.environ["GH_TOKEN"] = token
+
+    def test_scan_offline_mode_stays_offline(self):
+        # 显式 mode=offline 时,即使环境有 GH_TOKEN 也走离线(不误触发真实网络)
+        r = self._scan("offline")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["mode"], "offline")
+
     def test_flywheel_and_profile(self):
         self._scan()
         fw = self.client.get("/api/flywheel").json()

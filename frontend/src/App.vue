@@ -21,6 +21,8 @@ const {
   loading,
   scanning,
   error,
+  scanMode,
+  scanNote,
   adminKey,
   setAdminKey,
   load,
@@ -45,6 +47,9 @@ onMounted(load)
         <span class="status-dot" :class="error ? 'off' : 'ok'"></span>
         <span style="font-size: 12px; color: var(--text-secondary)">
           {{ totalRepos }} 仓库 · {{ dailyDates.length }} 天数据
+        </span>
+        <span v-if="scanMode" class="badge" :class="scanMode === 'real' ? 'pass' : 'unknown'" :title="scanNote">
+          {{ scanMode === 'real' ? '真实数据' : '演示数据' }}
         </span>
         <button :title="adminKey ? '已设置管理密钥' : '设置管理密钥(用于扫描/反馈)'" @click="showKeyInput = !showKeyInput">
           {{ adminKey ? '🔑✓' : '🔑' }}
@@ -122,8 +127,8 @@ onMounted(load)
         <div class="card">
           <h2>关于数据</h2>
           <p class="empty" style="line-height: 1.6">
-            演示数据来自<b>离线闭环</b>：仓库/反馈/LLM 均为 fixture + mock，明确标记，不联网、不代表真实结果。
-            真实扫描需配置 <span class="mono">GH_TOKEN</span> 与 LLM key。
+            顶部「扫描」会自动判断：<b>配置了 GH_TOKEN → 真实 GitHub 扫描</b>；未配置 → <b>离线演示数据</b>（fixture + mock，明确标记、不代表真实结果）。
+            真实扫描还需配置 LLM key 才有 AI 深判，否则「值得关注」栏回退为按热度排序。
           </p>
         </div>
       </div>

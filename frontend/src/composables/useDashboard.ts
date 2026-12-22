@@ -28,6 +28,8 @@ export function useDashboard() {
   const loading = ref(true)
   const scanning = ref(false)
   const error = ref<DashboardError | null>(null)
+  const scanMode = ref('')
+  const scanNote = ref('')
   const adminKey = ref(localStorage.getItem(ADMIN_KEY_STORAGE) || '')
 
   function setAdminKey(key: string): void {
@@ -73,7 +75,14 @@ export function useDashboard() {
     scanning.value = true
     error.value = null
     try {
-      await fetchJSON<unknown>('/api/scan?mode=m3', { method: 'POST', headers: adminHeaders() })
+      await fetchJSON<{ mode?: string; note?: string }>('/api/scan?mode=auto', {
+        method: 'POST',
+        headers: adminHeaders(),
+      }).then((r) => {
+        // 记录本次扫描是真实还是离线演示,用于前端提示
+        scanMode.value = r.mode ?? 'auto'
+        scanNote.value = r.note ?? ''
+      })
       await load()
     } catch (e) {
       error.value = e as DashboardError
@@ -108,6 +117,8 @@ export function useDashboard() {
     loading,
     scanning,
     error,
+    scanMode,
+    scanNote,
     adminKey,
     setAdminKey,
     load,
