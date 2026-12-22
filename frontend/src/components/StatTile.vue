@@ -1,9 +1,9 @@
-<script setup>
-defineProps({
-  label: { type: String, required: true },
-  value: { type: [String, Number], required: true },
-  hint: { type: String, default: '' },
-})
+<script setup lang="ts">
+defineProps<{
+  label: string
+  value: string | number
+  hint?: string
+}>()
 </script>
 
 <template>

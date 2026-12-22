@@ -124,7 +124,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tr:last-child td { border-bottom: none; }
 
 /* Error / empty / loading */
-.error { color: var(--critical); font-size: 13px; margin: 12px 0; }
+.error { color: var(--critical); font-size: 13px; margin: 12px 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.error button.retry { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
 .empty { color: var(--text-secondary); font-size: 13px; }
 .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 12px; }
 

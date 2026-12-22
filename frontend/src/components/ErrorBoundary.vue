@@ -1,10 +1,10 @@
-<script setup>
+<script setup lang="ts">
 import { ref, onErrorCaptured } from 'vue'
 
-const error = ref(null)
+const error = ref<string | null>(null)
 
-onErrorCaptured((err, instance, info) => {
-  error.value = err && err.message ? err.message : String(err)
+onErrorCaptured((err, _instance, info) => {
+  error.value = err instanceof Error ? err.message : String(err)
   console.error('[ErrorBoundary]', err, info)
   return false // 阻止错误继续向上传播，避免整个应用白屏
 })

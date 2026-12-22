@@ -1,40 +1,40 @@
-<script setup>
+<script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import type { ECharts, EChartsCoreOption } from 'echarts/core'
+import type { Repo } from '../types'
 
 echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
-const props = defineProps({
-  repos: { type: Array, default: () => [] },
-})
+const props = defineProps<{ repos: Repo[] }>()
 
-const el = ref(null)
-let chart = null
-let darkQuery = null
-let onResize = null
+const el = ref<HTMLElement | null>(null)
+let chart: ECharts | null = null
+let darkQuery: MediaQueryList | null = null
+let onResize: (() => void) | null = null
 
 // 单色系(sequential 的锚点蓝):浅/深两套,由系统主题切换。文字/轴/网格用墨色 token。
 const LIGHT = { text: '#666666', grid: '#e7e7e7', axis: '#c2c2c2', bar: '#257de0', name: '#191919' }
 const DARK = { text: '#9c9c9c', grid: '#303030', axis: '#474747', bar: '#338ced', name: '#efefef' }
 
-function isDark() {
+function isDark(): boolean {
   return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
 }
 
-function render() {
+function render(): void {
   if (!chart) return
   const c = isDark() ? DARK : LIGHT
   // 排名水平条形:趋势分降序、最大在上
   const top = [...props.repos]
     .filter((r) => r.trend_score != null)
-    .sort((a, b) => b.trend_score - a.trend_score)
+    .sort((a, b) => (b.trend_score ?? 0) - (a.trend_score ?? 0))
     .slice(0, 10)
     .reverse()
 
-  chart.setOption({
+  const option: EChartsCoreOption = {
     grid: { left: 8, right: 60, top: 8, bottom: 8, containLabel: true },
     tooltip: {
       trigger: 'axis',
@@ -42,12 +42,13 @@ function render() {
       backgroundColor: isDark() ? '#191919' : '#ffffff',
       borderColor: isDark() ? '#303030' : '#e7e7e7',
       textStyle: { color: isDark() ? '#efefef' : '#191919' },
-      formatter: (params) => {
-        const p = params[0]
-        const r = top[p.dataIndex]
+      formatter: (params: unknown) => {
+        const arr = params as Array<{ dataIndex: number }>
+        const r = top[arr[0].dataIndex]
+        if (!r) return ''
         const lang = r.lang ? `<br/>语言: ${r.lang}` : ''
-        return `<b>${r.full_name}</b><br/>trend_score: ${r.trend_score.toFixed(4)}` +
-          `<br/>gate: ${r.gate_result}<br/>stars: ${r.stars}${lang}`
+        return `<b>${r.full_name}</b><br/>trend_score: ${(r.trend_score ?? 0).toFixed(4)}` +
+          `<br/>gate: ${r.gate_result ?? '-'}<br/>stars: ${r.stars ?? '-'}${lang}`
       },
     },
     xAxis: {
@@ -76,14 +77,16 @@ function render() {
           position: 'right',
           color: c.text,
           fontSize: 11,
-          formatter: (p) => Number(p.value).toFixed(3),
+          formatter: (p: unknown) => Number((p as { value: number }).value).toFixed(3),
         },
       },
     ],
-  })
+  }
+  chart.setOption(option)
 }
 
 onMounted(() => {
+  if (!el.value) return
   chart = echarts.init(el.value)
   render()
   darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -95,7 +98,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (darkQuery) darkQuery.removeEventListener('change', render)
   if (onResize) window.removeEventListener('resize', onResize)
-  if (chart) { chart.dispose(); chart = null }
+  if (chart) {
+    chart.dispose()
+    chart = null
+  }
 })
 
 watch(() => props.repos, render, { deep: true })

@@ -18,7 +18,7 @@ jobs:
         run: python -W ignore -m unittest -q
 
   frontend-build:
-    name: 前端构建（Vite）
+    name: 前端（lint + 测试 + 构建）
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -32,5 +32,9 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: 安装依赖
         run: npm ci
-      - name: 构建
+      - name: Lint
+        run: npx eslint .
+      - name: 单元/组件测试
+        run: npm test
+      - name: 类型检查 + 构建
         run: npm run build
