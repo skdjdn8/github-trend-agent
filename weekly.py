@@ -94,6 +94,7 @@ def _collect_week_data(conn, start, end):
         entries.append({
             "repo_id": repo_id,
             "full_name": repo["full_name"],
+            "description": repo.get("description"),
             "lang": lang,
             "lang_bucket": repo.get("lang_bucket") or buckets.lang_bucket(lang),
             "gate_result": repo.get("gate_result"),

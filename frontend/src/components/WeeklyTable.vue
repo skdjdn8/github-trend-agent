@@ -5,7 +5,6 @@ import { gateBadge, gateLabel, githubUrl } from '../lib/format'
 
 const props = defineProps<{
   weekly: WeeklyReport
-  descriptions: Record<string, string>
 }>()
 
 // 按「本周涨星数」降序;无快照(proxy)排最后
@@ -38,7 +37,7 @@ function momentumText(value: number | null): string {
           <td class="num">{{ i + 1 }}</td>
           <td>
             <a class="repo-link" :href="githubUrl(e.full_name)" target="_blank" rel="noopener">{{ e.full_name }}</a>
-            <div v-if="descriptions[e.full_name]" class="cell-desc">{{ descriptions[e.full_name] }}</div>
+            <div v-if="e.description" class="cell-desc">{{ e.description }}</div>
           </td>
           <td class="meta">{{ e.lang ?? '-' }}</td>
           <td class="num">{{ momentumText(e.momentum.value) }}</td>

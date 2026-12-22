@@ -4,7 +4,6 @@ import { fmt, githubUrl, prospectReason, verdictLabel } from '../lib/format'
 
 defineProps<{
   daily: DailyReport
-  descriptions: Record<string, string>
   signals: Record<string, MarketSignal>
 }>()
 const emit = defineEmits<{ feedback: [fullName: string, signal: FeedbackSignal] }>()
@@ -26,7 +25,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
               <a class="name repo-link" :href="githubUrl(r.full_name)" target="_blank" rel="noopener">{{ r.full_name }}</a>
               <span v-if="r.lang" class="badge lang">{{ r.lang }}</span>
             </div>
-            <div v-if="descriptions[r.full_name]" class="project-desc">{{ descriptions[r.full_name] }}</div>
+            <div v-if="r.description" class="project-desc">{{ r.description }}</div>
             <div class="project-reason">{{ prospectReason(r.lang, r.gate_result, signals) }}</div>
           </div>
           <div v-if="!daily.columns.new_faces.length" class="empty">暂无</div>
@@ -42,7 +41,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
               <span v-if="r.lang" class="badge lang">{{ r.lang }}</span>
               <span class="badge pass">{{ verdictLabel(r.llm_verdict) }}</span>
             </div>
-            <div v-if="descriptions[r.full_name]" class="project-desc">{{ descriptions[r.full_name] }}</div>
+            <div v-if="r.description" class="project-desc">{{ r.description }}</div>
             <div class="project-reason">{{ prospectReason(r.lang, r.gate_result, signals) }}</div>
             <div class="project-foot">
               <span class="meta">热度 {{ fmt(r.trend_score) }} · AI 评分 {{ r.quality_score != null ? r.quality_score.toFixed(0) : '-' }}</span>
@@ -66,7 +65,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
               <a class="name repo-link" :href="githubUrl(r.full_name)" target="_blank" rel="noopener">{{ r.full_name }}</a>
               <span v-if="r.lang" class="badge lang">{{ r.lang }}</span>
             </div>
-            <div v-if="descriptions[r.full_name]" class="project-desc">{{ descriptions[r.full_name] }}</div>
+            <div v-if="r.description" class="project-desc">{{ r.description }}</div>
             <div class="project-reason">{{ prospectReason(r.lang, r.gate_result, signals) }}</div>
           </div>
           <div v-if="!daily.columns.explore.length" class="empty">暂无</div>

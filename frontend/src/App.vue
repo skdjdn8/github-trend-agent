@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, computed } from 'vue'
+import { onMounted, ref } from 'vue'
 import StatTile from './components/StatTile.vue'
 import TrendChart from './components/TrendChart.vue'
 import DailyReport from './components/DailyReport.vue'
@@ -27,15 +27,6 @@ const {
 } = useDashboard()
 
 const showIntro = ref(true)
-
-// full_name → 项目一句话描述(来自 overview 的仓库元数据)
-const descriptions = computed(() => {
-  const m: Record<string, string> = {}
-  for (const r of repos.value) {
-    if (r.description) m[r.full_name] = r.description
-  }
-  return m
-})
 
 onMounted(load)
 </script>
@@ -103,14 +94,14 @@ onMounted(load)
       <div class="grid">
         <div class="card span-2">
           <h2>最火项目 Top10 <span class="muted">按热度分排序</span></h2>
-          <TrendChart :repos="repos" :descriptions="descriptions" />
+          <TrendChart :repos="repos" />
         </div>
 
-        <WeeklyTable v-if="weekly" :weekly="weekly" :descriptions="descriptions" />
+        <WeeklyTable v-if="weekly" :weekly="weekly" />
         <MarketSignals :signals="marketSignals" />
       </div>
 
-      <DailyReport v-if="daily" :daily="daily" :descriptions="descriptions" :signals="marketSignals" @feedback="sendFeedback" />
+      <DailyReport v-if="daily" :daily="daily" :signals="marketSignals" @feedback="sendFeedback" />
 
       <div class="grid">
         <ProfileCard :profile="profile" />

@@ -35,6 +35,7 @@ export interface Overview {
 
 export interface NewFace {
   full_name: string
+  description: string | null
   lang: string | null
   stars: number | null
   forks: number | null
@@ -47,6 +48,7 @@ export interface NewFace {
 
 export interface FamiliarItem {
   full_name: string
+  description: string | null
   lang: string | null
   stars: number | null
   forks: number | null
@@ -67,6 +69,7 @@ export interface FamiliarItem {
 
 export interface ExploreItem {
   full_name: string
+  description: string | null
   lang: string | null
   stars: number | null
   forks: number | null
@@ -131,6 +134,7 @@ export interface Momentum {
 export interface WeeklyTopItem {
   rank: number
   full_name: string
+  description: string | null
   lang: string | null
   lang_bucket: string | null
   gate_result: GateResult | null

@@ -5,7 +5,6 @@ import { fmt, gateLabel, githubUrl } from '../lib/format'
 
 const props = defineProps<{
   repos: Repo[]
-  descriptions: Record<string, string>
 }>()
 
 // top10 按热度分降序(最火在上)
@@ -40,7 +39,7 @@ function tooltip(r: Repo): string {
           rel="noopener"
           :title="tooltip(r)"
         >{{ r.full_name }}</a>
-        <div v-if="descriptions[r.full_name]" class="hbar-desc">{{ descriptions[r.full_name] }}</div>
+        <div v-if="r.description" class="hbar-desc">{{ r.description }}</div>
       </div>
       <div class="hbar-track">
         <div class="hbar-fill" :style="{ width: `${((r.trend_score ?? 0) * 100).toFixed(1)}%` }"></div>

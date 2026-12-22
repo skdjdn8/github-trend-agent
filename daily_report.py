@@ -44,6 +44,7 @@ def load_rows_for_date(conn, date):
         rows.append({
             "repo_id": s["repo_id"],
             "full_name": repo["full_name"],
+            "description": repo.get("description"),
             "lang": repo.get("lang"),
             "stars": snap.get("stars") if snap else repo.get("stars"),
             "forks": snap.get("forks") if snap else repo.get("forks"),
@@ -97,6 +98,7 @@ def _pass_sort_key(row, prof=None):
 def _base_entry(row):
     return {
         "full_name": row.get("full_name"),
+        "description": row.get("description"),
         "lang": row.get("lang"),
         "stars": row.get("stars"),
         "forks": row.get("forks"),
@@ -115,6 +117,7 @@ def _explore_entry(conn, item, rows_by_name, date):
         snap = storage.get_snapshot_on_or_before(conn, repo["id"], date) if repo else None
         entry = {
             "full_name": item["full_name"],
+            "description": (repo or {}).get("description"),
             "lang": (repo or {}).get("lang"),
             "stars": (snap or {}).get("stars") if snap else (repo or {}).get("stars"),
             "forks": (snap or {}).get("forks") if snap else (repo or {}).get("forks"),
