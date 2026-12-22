@@ -11,4 +11,17 @@ export default defineConfig({
       '/healthz': 'http://127.0.0.1:8000',
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // echarts + zrender 单独拆成 vendor chunk(配合 TrendChart 的动态 import,
+        // 从首屏 entry 彻底移除 ~500KB 图表代码,且与业务代码分离缓存)
+        manualChunks(id) {
+          if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender')) {
+            return 'echarts'
+          }
+        },
+      },
+    },
+  },
 })

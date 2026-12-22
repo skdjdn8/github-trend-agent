@@ -12,10 +12,10 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
 
 <template>
   <div class="card">
-    <h2>日报四栏 <span class="muted">{{ daily.date }} · LLM={{ daily.llm_status }}</span></h2>
+    <h2>今日推荐 <span class="muted">{{ daily.date }}</span></h2>
     <div class="columns">
       <div class="column">
-        <h3>新面孔 · unknown（主角）</h3>
+        <h3>🔥 新热点 · 就业前景待确认</h3>
         <ul class="repo-list">
           <li v-for="r in daily.columns.new_faces" :key="r.full_name" class="repo-item">
             <span class="name">{{ r.full_name }}</span>
@@ -26,7 +26,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
         </ul>
       </div>
       <div class="column">
-        <h3>熟悉项 · pass（配角，按质量排序）</h3>
+        <h3>✅ 值得关注 · 有就业前景</h3>
         <ul class="repo-list">
           <li v-for="r in daily.columns.familiar" :key="r.full_name" class="repo-item">
             <span class="name">{{ r.full_name }}</span>
@@ -42,7 +42,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
         </ul>
       </div>
       <div class="column">
-        <h3>探索 · fail（轮转抽取）</h3>
+        <h3>⏳ 观察中 · 技术栈在衰落</h3>
         <ul class="repo-list">
           <li v-for="r in daily.columns.explore" :key="r.full_name" class="repo-item">
             <span class="name">{{ r.full_name }}</span>
@@ -53,7 +53,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
         </ul>
       </div>
       <div class="column">
-        <h3>关注池变化</h3>
+        <h3>关注列表变化</h3>
         <div
           v-if="!daily.columns.watchlist_changes.added.length && !daily.columns.watchlist_changes.removed.length && !daily.columns.watchlist_changes.changed.length"
           class="empty"

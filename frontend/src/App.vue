@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, defineAsyncComponent, defineComponent, h, ref } from 'vue'
 import StatTile from './components/StatTile.vue'
-import TrendChart from './components/TrendChart.vue'
 import DailyReport from './components/DailyReport.vue'
 import WeeklyTable from './components/WeeklyTable.vue'
 import MarketSignals from './components/MarketSignals.vue'
@@ -9,6 +8,15 @@ import ProfileCard from './components/ProfileCard.vue'
 import ErrorBoundary from './components/ErrorBoundary.vue'
 import { useDashboard } from './composables/useDashboard'
 import { errorText, errorKindLabel } from './lib/http'
+
+// ECharts ~500KB,拆成异步 chunk,不阻塞首屏关键路径(首屏仍有 h2 标题,图表异步渲染)
+const TrendChart = defineAsyncComponent({
+  loader: () => import('./components/TrendChart.vue'),
+  loadingComponent: defineComponent({
+    render: () => h('div', { style: 'width: 100%; height: 340px' }),
+  }),
+  delay: 150,
+})
 
 const {
   repos,
@@ -26,6 +34,8 @@ const {
   sendFeedback,
 } = useDashboard()
 
+const showIntro = ref(true)
+
 onMounted(load)
 </script>
 
@@ -34,7 +44,7 @@ onMounted(load)
     <header>
       <div>
         <h1>GitHub 趋势 Agent</h1>
-        <div class="subtitle">发现新项目 → 热度评分 → 就业价值筛选 → LLM 深判 → 日报/周报 → 反馈飞轮</div>
+        <div class="subtitle">每天从 GitHub 新项目里，帮你挑出「又火、又有就业前景」的那几个</div>
       </div>
       <div class="actions">
         <span class="status-dot" :class="error ? 'off' : 'ok'"></span>
@@ -46,6 +56,18 @@ onMounted(load)
         </button>
       </div>
     </header>
+
+    <div class="card intro">
+      <div style="display: flex; justify-content: space-between; align-items: center">
+        <h2 style="margin: 0">这是什么？</h2>
+        <button @click="showIntro = !showIntro">{{ showIntro ? '收起' : '展开' }}</button>
+      </div>
+      <div v-if="showIntro" class="intro-body">
+        <p>这个页面每天帮你从 GitHub 上「最近新出现、正在涨星」的项目里，挑出<b>既热门、又有就业前景</b>的几个。</p>
+        <p>三个栏位：<b>🔥 新热点</b>（很火，但就业前景待确认）、<b>✅ 值得关注</b>（又火又有前景）、<b>⏳ 观察中</b>（技术栈在衰落）。</p>
+        <p>你在项目上点 👍👎，它就会记住你的偏好，越用越贴合你。</p>
+      </div>
+    </div>
 
     <div v-if="error" class="error">
       <span>⚠ [{{ errorKindLabel(error) }}] {{ errorText(error) }}</span>
@@ -71,15 +93,15 @@ onMounted(load)
 
     <template v-else>
       <div class="kpi-row">
-        <StatTile label="仓库总数" :value="totalRepos" hint="已评分" />
-        <StatTile label="新面孔 (unknown)" :value="daily?.stats.unknown ?? '-'" hint="仅趋势信号，无就业数据" />
-        <StatTile label="熟悉项 (pass)" :value="daily?.stats.pass ?? '-'" hint="有就业信号" />
-        <StatTile label="探索 (fail)" :value="daily?.stats.fail ?? '-'" hint="非就业向，交飞轮" />
+        <StatTile label="追踪的项目" :value="totalRepos" hint="已评分" />
+        <StatTile label="🔥 新热点" :value="daily?.stats.unknown ?? '-'" hint="火，但就业前景待确认" />
+        <StatTile label="✅ 值得关注" :value="daily?.stats.pass ?? '-'" hint="又火又有就业前景" />
+        <StatTile label="⏳ 观察中" :value="daily?.stats.fail ?? '-'" hint="技术栈在衰落" />
       </div>
 
       <div class="grid">
         <div class="card span-2">
-          <h2>趋势榜 <span class="muted">top10 · trend_score（热度）</span></h2>
+          <h2>最火项目 Top10 <span class="muted">按热度分排序</span></h2>
           <TrendChart :repos="repos" />
         </div>
 

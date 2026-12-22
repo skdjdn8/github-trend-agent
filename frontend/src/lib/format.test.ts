@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { gateBadge, fmt, topRepos } from './format'
+import { gateBadge, gateLabel, signalLabel, fmt, topRepos } from './format'
 import type { Repo } from '../types'
 
 function repo(full_name: string, trend_score: number | null, overrides: Partial<Repo> = {}): Repo {
@@ -25,6 +25,24 @@ describe('gateBadge', () => {
   it('null / undefined 归为 unknown', () => {
     expect(gateBadge(null)).toBe('unknown')
     expect(gateBadge(undefined)).toBe('unknown')
+  })
+})
+
+describe('gateLabel', () => {
+  it('翻译三种 gate 为中文', () => {
+    expect(gateLabel('pass')).toBe('有前景')
+    expect(gateLabel('fail')).toBe('衰落')
+    expect(gateLabel('unknown')).toBe('待确认')
+    expect(gateLabel(null)).toBe('待确认')
+    expect(gateLabel(undefined)).toBe('待确认')
+  })
+})
+
+describe('signalLabel', () => {
+  it('翻译需求信号为中文', () => {
+    expect(signalLabel('rising')).toBe('需求↑')
+    expect(signalLabel('neutral')).toBe('需求平稳')
+    expect(signalLabel('declining')).toBe('需求↓')
   })
 })
 

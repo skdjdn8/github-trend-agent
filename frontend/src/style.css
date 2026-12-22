@@ -135,6 +135,11 @@ tr:last-child td { border-bottom: none; }
 .column { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
 .column h3 { font-size: 13px; margin: 0 0 8px; color: var(--text-secondary); font-weight: 600; }
 
+/* 引导说明 */
+.intro-body { margin-top: 12px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+.intro-body p { margin: 6px 0; }
+.intro-body b { color: var(--text-primary); }
+
 /* 骨架屏 */
 .skeleton {
   background: linear-gradient(90deg, var(--hairline) 25%, var(--surface) 50%, var(--hairline) 75%);

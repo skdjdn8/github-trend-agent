@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { MarketSignal } from '../types'
+import { signalLabel } from '../lib/format'
 
 defineProps<{ signals: Record<string, MarketSignal> }>()
 
@@ -10,12 +11,12 @@ function levelBadge(level: MarketSignal['level']): string {
 
 <template>
   <div class="card">
-    <h2>市场信号 <span class="muted">语言级 demand（rising/neutral/declining）</span></h2>
+    <h2>技术栈需求 <span class="muted">就业市场对这个语言的需求趋势</span></h2>
     <ul class="repo-list">
       <li v-for="(sig, stack) in signals" :key="stack" class="repo-item">
         <span class="name">{{ stack }}</span>
         <span class="grow"></span>
-        <span class="badge" :class="levelBadge(sig.level)">{{ sig.level }}</span>
+        <span class="badge" :class="levelBadge(sig.level)">{{ signalLabel(sig.level) }}</span>
       </li>
     </ul>
   </div>
