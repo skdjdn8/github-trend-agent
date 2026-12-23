@@ -222,15 +222,15 @@ class TestTwoLevelFlow(TempDbCase):
         self.assertEqual(cheap_j["status"], "validation")
         self.assertTrue(cheap_j["error"])
 
-    def test_unknown_and_fail_never_call_provider(self):
+    def test_gate_no_longer_filters_llm_judging(self):
+        # P0:gate 退场为标签,LLM 评判不再按 gate 过滤(传入即评判)
         provider = llm.MockLLMProvider()
-        for gate in ("unknown", "fail"):
+        for gate in ("unknown", "fail", "pass"):
             res = llm.judge_repo(self.conn, make_ctx(gate=gate), provider, date=NOW)
-            self.assertEqual(res["status"], "not_applicable")
-            self.assertIsNone(res["strong"])
-        self.assertEqual(provider.calls, [])
+            self.assertNotIn(res["status"], ("not_applicable", "unavailable"))
+        self.assertTrue(provider.calls)
 
-    def test_judge_rows_only_pass(self):
+    def test_judge_rows_judges_all_rows_passed(self):
         provider = llm.MockLLMProvider()
         rows = [
             {"full_name": "acme/tool", "lang": "Rust", "route": "pass", "repo_id": self.repo_id,
@@ -240,10 +240,10 @@ class TestTwoLevelFlow(TempDbCase):
             {"full_name": "fun/blog", "lang": "PHP", "route": "fail", "trend_score": 0.2},
         ]
         out = llm.judge_rows(self.conn, rows, provider, date=NOW, market=MARKET)
-        self.assertEqual(out["acme/tool"]["status"], "ok")
-        self.assertEqual(out["new/thing"]["status"], "not_applicable")
-        self.assertEqual(out["fun/blog"]["status"], "not_applicable")
-        self.assertEqual({c["full_name"] for c in provider.calls}, {"acme/tool"})
+        for name in ("acme/tool", "new/thing", "fun/blog"):
+            self.assertNotIn(out[name]["status"], ("not_applicable", "unavailable"))
+        self.assertEqual({c["full_name"] for c in provider.calls},
+                         {"acme/tool", "new/thing", "fun/blog"})
 
 
 class TestCache(TempDbCase):

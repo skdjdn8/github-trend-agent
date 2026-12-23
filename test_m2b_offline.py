@@ -29,8 +29,8 @@ class TestOfflineM2b(unittest.TestCase):
     def test_offline_daily_weekly_persistence_and_files(self):
         rc, out = self._run(["--offline", "--db", self.db, "--report-dir", self.report_dir])
         self.assertEqual(rc, 0)
-        for text in ["v5 四栏", "新面孔(unknown · 主角)", "熟悉项(pass · 配角)",
-                     "探索(fail/探索池)", "关注池变化", "关注池 fixture: added laravel/laravel",
+        for text in ["v5 四栏", "新热点(按热度分 · 主角)", "值得关注(热度列前 · LLM 深判)",
+                     "观察中(探索池轮转)", "关注池变化", "关注池 fixture: added laravel/laravel",
                      "LLM 状态: mock", "Weekly", "Top10(完整)", "主题(source=deterministic)",
                      "动量(source=snapshot)", "M2b 落库:", "llm_status=mock"]:
             self.assertIn(text, out, text)
@@ -43,11 +43,13 @@ class TestOfflineM2b(unittest.TestCase):
         with open(daily_json, encoding="utf-8") as f:
             daily = json.load(f)
         self.assertEqual(daily["llm_status"], "mock")
-        self.assertEqual(len(daily["columns"]["new_faces"]), 2)
+        # P0:按 trend_score 排名分栏(15 行 → 新热点 5 / 值得关注 3 / 观察中 2)
+        self.assertEqual(len(daily["columns"]["new_faces"]), 5)
         self.assertEqual(len(daily["columns"]["familiar"]), 3)
-        self.assertEqual(len(daily["columns"]["explore"]), 1)
-        self.assertEqual([x["full_name"] for x in daily["columns"]["explore"]],
-                         ["composer/composer"])
+        self.assertEqual(len(daily["columns"]["explore"]), 2)
+        # 观察中来自长尾探索池,与热点/值得关注不重叠
+        top_names = {x["full_name"] for x in daily["columns"]["new_faces"] + daily["columns"]["familiar"]}
+        self.assertTrue(all(x["full_name"] not in top_names for x in daily["columns"]["explore"]))
         # 关注池变化:added(明确 fixture 来源)
         self.assertIn("laravel/laravel",
                       [x["full_name"] for x in daily["columns"]["watchlist_changes"]["added"]])
@@ -82,14 +84,14 @@ class TestOfflineM2b(unittest.TestCase):
             self.assertEqual(count("repos"), 15)
             self.assertEqual(count("snapshots"), 39)
             self.assertEqual(count("scores"), 15)
-            self.assertEqual(count("picks"), 6)
+            self.assertEqual(count("picks"), 10)          # 新热点5 + 值得关注3 + 观察中2
             self.assertEqual(count("runs"), 1)
-            self.assertEqual(count("explore_pool"), 1)
+            self.assertEqual(count("explore_pool"), 7)     # 15 行 - (5+3) = 7 族长尾注入
             self.assertEqual(count("watchlist"), 1)
             self.assertEqual(count("daily_reports"), 1)
             self.assertEqual(count("weekly_reports"), 1)
-            self.assertGreaterEqual(count("llm_cache"), 12)
-            self.assertGreaterEqual(count("llm_judgments"), 12)
+            self.assertEqual(count("llm_cache"), 6)        # 3 个值得关注候选 × 2 阶段
+            self.assertEqual(count("llm_judgments"), 6)
             # 缓存确实包含 cheap + strong 两阶段
             stages = {r["stage"] for r in conn.execute("SELECT DISTINCT stage FROM llm_cache")}
             self.assertEqual(stages, {"cheap", "strong"})
@@ -111,15 +113,15 @@ class TestOfflineM2b(unittest.TestCase):
             self.assertEqual(count("repos"), 15)
             self.assertEqual(count("snapshots"), 39)
             self.assertEqual(count("scores"), 15)
-            self.assertEqual(count("picks"), 6)
+            self.assertEqual(count("picks"), 10)
             self.assertEqual(count("runs"), 2)
             self.assertEqual(count("daily_reports"), 1)
             self.assertEqual(count("weekly_reports"), 1)
-            draw_count = conn.execute("SELECT draw_count FROM explore_pool").fetchone()[0]
-            self.assertEqual(draw_count, 1)                     # 同日未重复抽取探索池
+            drawn = conn.execute("SELECT COUNT(*) AS c FROM explore_pool WHERE draw_count > 0").fetchone()["c"]
+            self.assertEqual(drawn, 2)                         # 同日未重复抽取探索池(只抽了 2 个观察中)
             # 同日重跑未重复写 picks
             picks = storage.list_picks(conn)
-            self.assertEqual(len(picks), 6)
+            self.assertEqual(len(picks), 10)
         finally:
             conn.close()
 

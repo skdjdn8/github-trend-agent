@@ -92,41 +92,39 @@ class TestDailyOutput(DailyCase):
         cols = report["columns"]
         self.assertEqual(report["llm_status"], "mock")
         self.assertFalse(report["replayed"])
-        # 新面孔:2 条 unknown(主角),配额 5 候选不足标注
+        # P0:分栏按 trend_score 名次(与 gate 无关)
+        # 新热点 = 热度前 5
         self.assertEqual([x["full_name"] for x in cols["new_faces"]],
-                         ["ziglang/zig", "JetBrains/kotlin"])
-        # 熟悉项:3 条 pass,按 LLM quality 降序
+                         ["ziglang/zig", "JetBrains/kotlin", "tauri-apps/tauri",
+                          "tree-sitter/tree-sitter", "vitejs/vite"])
+        # 值得关注 = 接下来 3 个(LLM 深判),按 LLM quality 降序
         fam = cols["familiar"]
         self.assertEqual(len(fam), 3)
+        self.assertEqual({x["full_name"] for x in fam},
+                         {"ollama/ollama", "laravel/laravel", "composer/composer"})
         qualities = [x["quality_score"] for x in fam]
         self.assertEqual(qualities, sorted(qualities, reverse=True))
         self.assertTrue(all(x["llm_verdict"] in llm.STRONG_VERDICTS for x in fam))
         self.assertTrue(all(x["evidence"] for x in fam))
-        # 探索:1 条 fail 从探索池抽取
-        self.assertEqual([x["full_name"] for x in cols["explore"]], ["composer/composer"])
-        self.assertEqual(cols["explore"][0]["cycle"], 0)
-        # shortfall 标注
+        # 8 行全部被新热点(5)+值得关注(3)吃掉,长尾为空 → 观察中为空
+        self.assertEqual(cols["explore"], [])
+        # shortfall:仅观察中(候选池为空)
         sf = {s["channel"]: s for s in report["shortfalls"]}
-        self.assertEqual(sf["unknown"]["quota"], 5)
-        self.assertEqual(sf["unknown"]["actual"], 2)
-        self.assertIn("候选不足", sf["unknown"]["note"])
+        self.assertNotIn("unknown", sf)
+        self.assertNotIn("pass", sf)
         self.assertEqual(sf["explore"]["quota"], 2)
-        self.assertEqual(sf["explore"]["actual"], 1)
-        # 只对 pass 调用 provider:5 pass × 2 stages
-        self.assertEqual(len(provider.calls), 10)
+        self.assertEqual(sf["explore"]["actual"], 0)
+        # LLM 只评判值得关注候选:3 个 × 2 stages
+        self.assertEqual(len(provider.calls), 6)
         self.assertEqual({c["full_name"] for c in provider.calls},
-                         {x[0] for x in BASE_SPECS if x[4] == "pass"})
+                         {"ollama/ollama", "laravel/laravel", "composer/composer"})
         # picks 持久化
         picks = storage.list_picks(self.conn, date=DATE)
-        self.assertEqual({p["channel"] for p in picks}, {"unknown", "pass", "explore"})
-        self.assertEqual(len(picks), 6)
+        self.assertEqual({p["channel"] for p in picks}, {"unknown", "pass"})
+        self.assertEqual(len(picks), 8)
         self.assertTrue(all(p["reason"] for p in picks))
-        self.assertEqual({p["verdict"] for p in picks if p["channel"] == "unknown"}, {"unknown"})
-        self.assertEqual({p["verdict"] for p in picks if p["channel"] == "explore"}, {"fail"})
-        # 探索池持久化
-        pool = explore.list_pool(self.conn)
-        self.assertEqual([x["full_name"] for x in pool], ["composer/composer"])
-        self.assertEqual(pool[0]["draw_count"], 1)
+        # 探索池:长尾为空,池为空
+        self.assertEqual(explore.list_pool(self.conn), [])
         # 报告文件
         files = report["files"]
         self.assertTrue(os.path.exists(files["json"]))
@@ -135,16 +133,18 @@ class TestDailyOutput(DailyCase):
             saved = json.load(f)
         self.assertEqual(saved["date"], DATE)
         self.assertEqual(saved["stats"]["selected"],
-                         {"new_faces": 2, "familiar": 3, "explore": 1})
+                         {"new_faces": 5, "familiar": 3, "explore": 0})
         with open(files["markdown"], encoding="utf-8") as f:
             md = f.read()
-        for text in ["新面孔", "熟悉项", "探索", "关注池变化", "候选不足标注", "mock"]:
+        for text in ["新热点", "值得关注", "观察中", "关注池变化", "候选不足", "mock"]:
             self.assertIn(text, md, text)
         # LLM 结果持久化
-        self.assertEqual(storage.count_llm_cache(self.conn, "strong"), 5)
-        self.assertEqual(len(storage.list_llm_judgments(self.conn, date=DATE, stage="strong")), 5)
+        self.assertEqual(storage.count_llm_cache(self.conn, "strong"), 3)
+        self.assertEqual(len(storage.list_llm_judgments(self.conn, date=DATE, stage="strong")), 3)
 
     def test_idempotent_same_day_replay(self):
+        # seed 一个不在热点/值得关注里的观察项,验证同日重放不重复抽取
+        explore.add_repo(self.conn, "x/extra", source="seed")
         provider = llm.MockLLMProvider()
         r1 = self._generate(provider=provider)
         n_calls = len(provider.calls)
@@ -156,6 +156,7 @@ class TestDailyOutput(DailyCase):
         self.assertEqual(len(provider.calls), n_calls)             # 未重复调用 LLM
         self.assertEqual(storage.list_picks(self.conn, date=DATE), picks1)
         pool = explore.list_pool(self.conn)
+        self.assertEqual(pool[0]["full_name"], "x/extra")
         self.assertEqual(pool[0]["draw_count"], 1)                  # 未重复抽取探索池
 
     def test_llm_unavailable_degrades_without_fabrication(self):
@@ -174,32 +175,44 @@ class TestDailyOutput(DailyCase):
         self.assertTrue(report["picks"])
 
     def test_quotas_override_and_shortfall_annotation(self):
-        cfg = config.AgentConfig(daily_new_faces=4, daily_familiar=1, daily_explore=1)
+        # 8 行候选,新热点配额 9 → 取全部 8 并标 shortfall;值得关注/观察中无剩余
+        cfg = config.AgentConfig(daily_new_faces=9, daily_familiar=1, daily_explore=1)
         report = self._generate(cfg=cfg)
-        self.assertEqual(report["quotas"], {"new_faces": 4, "familiar": 1, "explore": 1})
-        self.assertEqual(len(report["columns"]["new_faces"]), 2)
-        self.assertEqual(len(report["columns"]["familiar"]), 1)
-        self.assertEqual(len(report["columns"]["explore"]), 1)
+        self.assertEqual(report["quotas"], {"new_faces": 9, "familiar": 1, "explore": 1})
+        self.assertEqual(len(report["columns"]["new_faces"]), 8)
+        self.assertEqual(len(report["columns"]["familiar"]), 0)
+        self.assertEqual(len(report["columns"]["explore"]), 0)
         sf = {s["channel"]: s for s in report["shortfalls"]}
         self.assertIn("unknown", sf)
-        self.assertEqual(sf["unknown"]["quota"], 4)
-        self.assertNotIn("pass", sf)
-        self.assertNotIn("explore", sf)
+        self.assertEqual(sf["unknown"]["quota"], 9)
+        self.assertEqual(sf["unknown"]["actual"], 8)
+        self.assertIn("pass", sf)
+        self.assertIn("explore", sf)
 
-    def test_forks_never_affect_gate_or_channel(self):
-        # fail 项目 forks 极高仍只能进探索;pass 项目 forks=0 仍是熟悉项
-        specs = [list(s) for s in BASE_SPECS]
-        for s in specs:
-            if s[0] == "composer/composer":
-                s[3] = 999999
-            if s[0] == "tauri-apps/tauri":
-                s[3] = 0
-        write_day(self.conn, DATE, [tuple(s) for s in specs])
-        report = self._generate(cfg=config.AgentConfig(daily_familiar=5))
-        self.assertIn("tauri-apps/tauri", [x["full_name"] for x in report["columns"]["familiar"]])
-        self.assertEqual([x["full_name"] for x in report["columns"]["explore"]],
-                         ["composer/composer"])
-        self.assertNotIn("composer/composer", [x["full_name"] for x in report["columns"]["familiar"]])
+    def test_forks_never_affect_routing_or_trend(self):
+        # forks 只用于展示:改 forks 不应改变分栏/trend_score/gate
+        report_a = self._generate()
+        names_a = {k: [x["full_name"] for x in report_a["columns"][k]]
+                   for k in ("new_faces", "familiar", "explore")}
+        with tempfile.TemporaryDirectory() as td:
+            conn2 = storage.connect(os.path.join(td, "t.db"))
+            storage.init_db(conn2)
+            try:
+                specs = [list(s) for s in BASE_SPECS]
+                for s in specs:
+                    if s[0] == "composer/composer":
+                        s[3] = 999999
+                    if s[0] == "tauri-apps/tauri":
+                        s[3] = 0
+                write_day(conn2, DATE, [tuple(s) for s in specs])
+                report_b = daily_report.generate_daily(
+                    conn2, DATE, cfg=config.AgentConfig(), provider=llm.MockLLMProvider(),
+                    market=MARKET, report_dir=td, mock_llm=True)
+            finally:
+                conn2.close()
+        names_b = {k: [x["full_name"] for x in report_b["columns"][k]]
+                   for k in ("new_faces", "familiar", "explore")}
+        self.assertEqual(names_a, names_b)
 
     def test_empty_data_report(self):
         with tempfile.TemporaryDirectory() as td:
@@ -236,7 +249,7 @@ class TestDailyRotationAndWatchlist(DailyCase):
         self.assertNotIn("tauri-apps/tauri", day1)
         r2 = self._generate(date=DATE2)
         day2 = [x["full_name"] for x in r2["columns"]["explore"]]
-        self.assertEqual(day2, ["f/three", "composer/composer"])     # 不重复 day1
+        self.assertEqual(day2, ["f/three"])     # 不重复 day1;composer 已在「值得关注」被排除
         self.assertTrue(set(day1).isdisjoint(set(day2)))
         for name in day1 + day2:
             self.assertNotIn(name, [x["full_name"] for x in r1["columns"]["familiar"]])
@@ -295,9 +308,9 @@ class TestDailyCli(unittest.TestCase):
         rc, out = self._run(["--daily", "--db", self.db, "--date", DATE,
                              "--report-dir", self.report_dir, "--llm-mock"])
         self.assertEqual(rc, 0)
-        for text in ["v5 四栏", "新面孔(unknown · 主角)", "熟悉项(pass · 配角)",
-                     "探索(fail/探索池)", "关注池变化", "LLM 状态: mock",
-                     "统计: unknown=2 pass=5 fail=1", "unknown 冒头 ✓", "报告文件:"]:
+        for text in ["v5 四栏", "新热点(按热度分 · 主角)", "值得关注(热度列前 · LLM 深判)",
+                     "观察中(探索池轮转)", "关注池变化", "LLM 状态: mock",
+                     "统计: unknown=2 pass=5 fail=1", "报告文件:"]:
             self.assertIn(text, out, text)
         self.assertTrue(os.path.exists(os.path.join(self.report_dir, f"daily-{DATE}.md")))
         self.assertTrue(os.path.exists(os.path.join(self.report_dir, f"daily-{DATE}.json")))

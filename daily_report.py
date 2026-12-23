@@ -1,7 +1,9 @@
-"""daily 输出(v5 形态):新面孔(unknown 主角) + 熟悉项(pass 配角) + 探索(探索池) + 关注池变化。
+"""daily 输出(v5 形态, P0):四栏由 trend_score 名次驱动,gate 退场为每项旁注标签。
 
+- 新热点 = 热度分前 N;值得关注 = 接下来 N 个(LLM 深判 substance);观察中 = 长尾探索池轮转。
+- 分栏不再由 gate_result 决定(gate 仅作旁注标签,不参与路由/不决定去留)。
 - 只消费 DB 中已有的 scores / repos.gate_result / LLM 结果;不把 forks/stars 作为 gate 输入。
-- LLM 两级评判只作用于 gate=pass(见 llm.py);unknown 不做需求信号重判;fail 进探索池。
+- LLM 两级评判只作用于「值得关注」候选(与 gate 无关)。
 - 配额可配置:cfg.daily_new_faces(默认 5)/ daily_familiar(默认 3)/ daily_explore(默认 2);
   候选不足时取现有并在报告/输出中标注 shortfall。
 - 同日重复运行幂等:已存在 daily_reports 直接复用,不重复选择/写 picks/抽取探索池。
@@ -122,7 +124,7 @@ def _explore_entry(conn, item, rows_by_name, date):
             "stars": (snap or {}).get("stars") if snap else (repo or {}).get("stars"),
             "forks": (snap or {}).get("forks") if snap else (repo or {}).get("forks"),
             "trend_score": (repo or {}).get("trend_score"),
-            "gate_result": (repo or {}).get("gate_result") or "fail",
+            "gate_result": (repo or {}).get("gate_result") or "unknown",
             "is_proxy": None,
         }
     entry.update({
@@ -156,18 +158,19 @@ def _familiar_entry(row, prof=None):
 def _pick_reason(channel, row, llm_res, explore_item=None):
     ts = row.get("trend_score")
     ts_txt = f"{ts:.3f}" if isinstance(ts, (int, float)) else "-"
-    if channel == "pass":
+    gate = row.get("gate_result") or "unknown"
+    if channel in ("pass", "familiar"):
         strong = (llm_res or {}).get("strong") or {}
         if strong:
             return (f"llm_quality={strong.get('quality_score')}; llm_verdict={strong.get('verdict')}; "
-                    f"trend_score={ts_txt}; gate=pass")
+                    f"trend_score={ts_txt}; gate={gate}(仅标签)")
         status = (llm_res or {}).get("status") or "unavailable"
-        return f"llm={status}; trend_score={ts_txt}; gate=pass"
+        return f"llm={status}; trend_score={ts_txt}; gate={gate}(仅标签)"
     if channel == "explore":
         item = explore_item or {}
         return (f"explore_pool cycle={item.get('cycle')} draw_count={item.get('draw_count')}; "
-                f"trend_score={ts_txt}; gate={row.get('gate_result') or 'fail'}")
-    return f"trend_score={ts_txt}; gate={row.get('gate_result') or 'unknown'}"
+                f"trend_score={ts_txt}; gate={gate}(仅标签)")
+    return f"trend_score={ts_txt}; gate={gate}(仅标签)"
 
 
 def _shortfall(channel, label, quota, actual, candidate_count):
@@ -201,45 +204,41 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         provider = llm.get_provider(env=os.environ, mock=mock_llm, cfg=cfg)
     llm_state = llm.llm_status(provider)
 
-    unknown_rows = [r for r in rows if r.get("gate_result") == "unknown"]
-    pass_rows = [r for r in rows if r.get("gate_result") == "pass"]
-    fail_rows = [r for r in rows if r.get("gate_result") == "fail"]
+    # ---- P0 路由:按 trend_score 排名分栏;gate 退场为每项的旁注标签 ----
+    # 分栏不再由 gate_result 决定(那是建立在假就业故事上的路由)。
+    # 新热点 = 热度前 q_new;值得关注 = 接下来 q_fam(LLM 深判 substance);
+    # 观察中 = 长尾注入探索池后轮转抽取。gate_result 仍保留为每项标签(不参与路由)。
+    ranked = sorted(rows, key=_trend_key, reverse=True)
+    gate_unknown_rows = [r for r in rows if (r.get("gate_result") or "unknown") == "unknown"]
 
-    # 1) LLM 两级评判:仅 gate=pass;unknown/fail 不调用 provider
-    #    校准仅在显式启用时生效(权重/few-shot/prompt+缓存版本);否则与 v5 基线一致。
-    cal_settings = calibration.active_settings(conn)
-    llm_results = llm.judge_rows(conn, pass_rows, provider, date=date, cfg=cfg, market=market,
-                                 calibration=cal_settings)
-    for r in pass_rows:
-        r["llm"] = llm_results.get(r["full_name"])
-
-    # 2) 三栏选择(quota 可配置;不足取现有并标注)
-    #    画像为空时行为与 M2b 完全一致;画像存在时仅影响 familiar/explore 排序与探索预算上限,
-    #    gate 路由(gate_result)绝不改变。
     prof = profile_mod.get_profile(conn)
     q_new = max(int(cfg.daily_new_faces), 0)
     q_fam = max(int(cfg.daily_familiar), 0)
     q_exp = profile_mod.explore_quota(cfg.daily_explore, prof)
 
-    unknown_sorted = sorted(unknown_rows, key=_trend_key, reverse=True)
-    pass_sorted = sorted(pass_rows, key=lambda r: _pass_sort_key(r, prof), reverse=True)
-    new_selected = unknown_sorted[:q_new]
-    fam_selected = pass_sorted[:q_fam]
+    new_selected = ranked[:q_new]
+    fam_candidates = ranked[q_new:q_new + q_fam]
+    long_tail = ranked[q_new + q_fam:]
 
-    # 3) 探索池:fail 注入 + 轮转抽取;不混入 pass 熟悉项
-    explore.inject_fail_rows(conn, fail_rows, source="gate_fail")
-    pass_names = {r["full_name"] for r in pass_rows}
+    # LLM 两级评判:只评判「值得关注」候选(按热度列前,与 gate 无关)
+    # 校准仅在显式启用时生效(权重/few-shot/prompt+缓存版本);否则与 v5 基线一致。
+    cal_settings = calibration.active_settings(conn)
+    llm_results = llm.judge_rows(conn, fam_candidates, provider, date=date, cfg=cfg,
+                                 market=market, calibration=cal_settings)
+    for r in fam_candidates:
+        r["llm"] = llm_results.get(r["full_name"])
+    fam_selected = sorted(fam_candidates, key=lambda r: _pass_sort_key(r, prof),
+                          reverse=True)[:q_fam]
+
+    # 探索池:长尾注入(不再按 gate==fail 路由)+ 轮转抽取;排除已在热点/值得关注的项目
+    explore.inject_rows(conn, long_tail, source="long_tail")
+    top_names = {r["full_name"] for r in new_selected} | {r["full_name"] for r in fam_selected}
     pref_fn = None
     if prof:
         pref_fn = lambda it: profile_mod.boost_for_row(it, prof)  # noqa: E731
-    drawn = explore.draw(conn, date=date, n=q_exp, exclude=pass_names, pref_fn=pref_fn)
+    drawn = explore.draw(conn, date=date, n=q_exp, exclude=top_names, pref_fn=pref_fn)
     explore_selected = []
     for item in drawn:
-        row = rows_by_name.get(item["full_name"]) or {
-            "full_name": item["full_name"],
-            "gate_result": "fail",
-            "trend_score": None,
-        }
         entry = _explore_entry(conn, item, rows_by_name, date)
         entry["profile_boost"] = profile_mod.boost_for_row(item, prof) if prof else 0.0
         explore_selected.append(entry)
@@ -252,25 +251,27 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     }
     wl_changes = watchlist.daily_changes(conn, date=date, state_by_name=state_by_name)
 
-    # 5) 组装报告条目 + 持久化 picks
+    # 5) 组装报告条目 + 持久化 picks(分栏由 trend_score 名次决定;gate 仅作标签)
     new_entries, fam_entries, picks = [], [], []
     for r in new_selected:
         entry = _base_entry(r)
-        entry["reason"] = f"新面孔(unknown): gate 无需求数据,仅趋势信号; trend_score=" \
-                          f"{r.get('trend_score'):.3f}" if isinstance(r.get("trend_score"), (int, float)) else \
-                          "新面孔(unknown): 仅趋势信号"
-        entry["verdict"] = "unknown"
+        gate = r.get("gate_result") or "unknown"
+        ts = r.get("trend_score")
+        entry["reason"] = (f"新热点: 按热度分排名前列; gate={gate} 仅作旁注; trend_score="
+                           f"{ts:.3f}") if isinstance(ts, (int, float)) else \
+            f"新热点: 按热度分排名前列; gate={gate} 仅作旁注"
+        entry["verdict"] = gate
         new_entries.append(entry)
         reason = _pick_reason("unknown", r, None)
-        storage.add_pick(conn, r["repo_id"], date, reason=reason, verdict="unknown", channel="unknown")
-        picks.append({"channel": "unknown", "full_name": r["full_name"], "verdict": "unknown",
+        storage.add_pick(conn, r["repo_id"], date, reason=reason, verdict=gate, channel="unknown")
+        picks.append({"channel": "unknown", "full_name": r["full_name"], "verdict": gate,
                       "reason": reason})
     for r in fam_selected:
         llm_res = r.get("llm") or {}
         strong = llm_res.get("strong") or {}
         entry = _familiar_entry(r, prof)
         fam_entries.append(entry)
-        verdict = strong.get("verdict") or "pass"
+        verdict = strong.get("verdict") or (r.get("gate_result") or "unknown")
         reason = _pick_reason("pass", r, llm_res)
         storage.add_pick(conn, r["repo_id"], date, reason=reason, verdict=verdict, channel="pass")
         picks.append({"channel": "pass", "full_name": r["full_name"], "verdict": verdict,
@@ -278,21 +279,22 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     for entry, item in zip(explore_selected, drawn):
         row = rows_by_name.get(item["full_name"]) or {
             "full_name": item["full_name"],
-            "gate_result": "fail",
+            "gate_result": None,
             "trend_score": None,
             "repo_id": item["repo_id"],
         }
         repo_id = row.get("repo_id") or item["repo_id"]
+        verdict = row.get("gate_result") or "unknown"
         reason = _pick_reason("explore", row, None, explore_item=item)
-        storage.add_pick(conn, repo_id, date, reason=reason, verdict="fail", channel="explore")
-        picks.append({"channel": "explore", "full_name": item["full_name"], "verdict": "fail",
+        storage.add_pick(conn, repo_id, date, reason=reason, verdict=verdict, channel="explore")
+        picks.append({"channel": "explore", "full_name": item["full_name"], "verdict": verdict,
                       "reason": reason})
 
     # 6) shortfalls / LLM 统计
     shortfalls = [x for x in [
-        _shortfall("unknown", "新面孔", q_new, len(new_entries), len(unknown_rows)),
-        _shortfall("pass", "熟悉项", q_fam, len(fam_entries), len(pass_rows)),
-        _shortfall("explore", "探索", q_exp, len(explore_selected),
+        _shortfall("unknown", "新热点", q_new, len(new_entries), len(ranked)),
+        _shortfall("pass", "值得关注", q_fam, len(fam_entries), len(ranked)),
+        _shortfall("explore", "观察中", q_exp, len(explore_selected),
                    len(explore.list_pool(conn, active_only=True))),
     ] if x]
     status_counts = {}
@@ -305,7 +307,8 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     llm_info = {
         "status": llm_state,
         "provider": getattr(provider, "name", None),
-        "judged_pass": len(pass_rows),
+        "judged_pass": len(fam_candidates),
+        "judged": len(fam_candidates),
         "status_counts": status_counts,
         "cache_hits": status_counts.get("cached", 0),
         "errors": errors,
@@ -321,7 +324,7 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     }
     personalization = {
         "applied": bool(prof),
-        "scope": "仅影响 familiar/explore 排序(少量 boost)与探索配额上限;gate 路由不受画像影响",
+        "scope": "仅影响 familiar/explore 排序(少量 boost)与探索配额上限;分栏(按 trend_score 名次)不受画像影响",
         "gate_unchanged": True,
         "boost_familiar": [{"full_name": x["full_name"], "profile_boost": x.get("profile_boost")}
                            for x in fam_entries],
@@ -329,11 +332,12 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
                           for x in explore_selected],
     }
     # unknown 来源拆解:区分「语言不在市场信号 seed(覆盖率缺口)」与「信号过期」
+    # (gate_result==unknown 只是旁注标签;不再决定分栏)
     from gate import demand_state
     breakdown_langs = {}
     missing_n = stale_n = 0
     now_utc = datetime.now(timezone.utc)
-    for r in unknown_rows:
+    for r in gate_unknown_rows:
         st = demand_state(r.get("lang"), market, now_utc)
         if st == "missing":
             missing_n += 1
@@ -349,6 +353,11 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         "note": "coverage_gap=语言不在市场信号 seed(覆盖率问题,≠ 项目质量); "
                 "stale_signal=信号过期(>30d)",
     }
+    gate_counts = {"unknown": 0, "pass": 0, "fail": 0}
+    for r in rows:
+        g = r.get("gate_result") or "unknown"
+        if g in gate_counts:
+            gate_counts[g] += 1
     report = {
         "date": date,
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
@@ -374,9 +383,9 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         },
         "shortfalls": shortfalls,
         "stats": {
-            "unknown": len(unknown_rows),
-            "pass": len(pass_rows),
-            "fail": len(fail_rows),
+            "unknown": gate_counts["unknown"],
+            "pass": gate_counts["pass"],
+            "fail": gate_counts["fail"],
             "selected": {"new_faces": len(new_entries), "familiar": len(fam_entries),
                          "explore": len(explore_selected)},
         },
@@ -397,13 +406,13 @@ def render_daily_markdown(report):
     lines = [f"# Daily 报告 {report.get('date')}", ""]
     lines.append(f"- LLM 状态: `{report.get('llm_status')}`")
     quotas = report.get("quotas") or {}
-    lines.append(f"- 配额: 新面孔={quotas.get('new_faces')} 熟悉项={quotas.get('familiar')} "
+    lines.append(f"- 配额: 新热点={quotas.get('new_faces')} 值得关注={quotas.get('familiar')} "
                  f"探索={quotas.get('explore')}")
     prof_info = report.get("profile") or {}
     if prof_info.get("present"):
         lines.append(f"- 画像个性化: 已启用 preferred_langs={prof_info.get('preferred_langs')} "
                      f"explore_budget={prof_info.get('explore_budget')} "
-                     f"(仅影响 familiar/explore 排序与探索配额,不改变 gate)")
+                     f"(仅影响 familiar/explore 排序与探索配额,不改变按 trend_score 的分栏)")
     else:
         lines.append("- 画像个性化: 未启用(画像为空,行为与 M2b 一致)")
     cal_info = report.get("calibration") or {}
@@ -424,7 +433,7 @@ def render_daily_markdown(report):
         lines.append("- 幂等复用: 同日已有报告,未重复选择/写入")
     cols = report.get("columns") or {}
     lines.append("")
-    lines.append("## 新面孔(unknown · 主角)")
+    lines.append("## 新热点(按热度分 · 主角)")
     new = cols.get("new_faces") or []
     if not new:
         lines.append("(无)")
@@ -432,7 +441,7 @@ def render_daily_markdown(report):
         lines.append(f"- **{x['full_name']}** · {x.get('lang') or '-'} · "
                      f"trend_score={x.get('trend_score')} · {x.get('reason')}")
     lines.append("")
-    lines.append("## 熟悉项(pass · 配角,按 LLM 深判/质量排序)")
+    lines.append("## 值得关注(热度列前 · LLM 深判)")
     fam = cols.get("familiar") or []
     if not fam:
         lines.append("(无)")
@@ -441,7 +450,7 @@ def render_daily_markdown(report):
                      f"quality={x.get('quality_score')} · verdict={x.get('llm_verdict') or '-'} · "
                      f"trend_score={x.get('trend_score')} · {x.get('reason')}")
     lines.append("")
-    lines.append("## 探索(fail/探索池)")
+    lines.append("## 观察中(探索池轮转)")
     exp = cols.get("explore") or []
     if not exp:
         lines.append("(无)")
@@ -468,10 +477,11 @@ def render_daily_markdown(report):
     lines.append("")
     lines.append(f"## LLM 信息")
     lines.append(f"- provider={llm_info.get('provider')} status={llm_info.get('status')} "
-                 f"judged_pass={llm_info.get('judged_pass')} cache_hits={llm_info.get('cache_hits')} "
+                 f"judged={llm_info.get('judged', llm_info.get('judged_pass'))} "
+                 f"cache_hits={llm_info.get('cache_hits')} "
                  f"status_counts={json.dumps(llm_info.get('status_counts') or {}, ensure_ascii=False)}")
     if llm_info.get("status") == "unavailable":
-        lines.append("- LLM 未配置(缺少 LLM_API_KEY): 未调用真实模型,熟悉项按 trend_score 回退排序,"
+        lines.append("- LLM 未配置(缺少 LLM_API_KEY): 未调用真实模型,值得关注按 trend_score 回退排序,"
                      "不伪造 verdict/分数")
     if llm_info.get("errors"):
         lines.append(f"- LLM 错误/校验失败记录: {len(llm_info['errors'])} 条(详见 JSON)")
@@ -494,15 +504,16 @@ def write_daily_report(report, report_dir=None):
 def print_daily_report(report):
     cols = report.get("columns") or {}
     print(f"\n== Daily {report.get('date')} · v5 四栏 == (LLM 状态: {report.get('llm_status')})")
-    print("-- 新面孔(unknown · 主角) --")
+    print("-- 新热点(按热度分 · 主角) --")
     for x in cols.get("new_faces") or []:
-        print(f"  {x['full_name']:<36} {x.get('lang') or '-':<12} trend_score={x.get('trend_score')}")
-    print("-- 熟悉项(pass · 配角) --")
+        print(f"  {x['full_name']:<36} {x.get('lang') or '-':<12} trend_score={x.get('trend_score')} "
+              f"gate={x.get('gate_result') or '-'}")
+    print("-- 值得关注(热度列前 · LLM 深判) --")
     for x in cols.get("familiar") or []:
         print(f"  {x['full_name']:<36} {x.get('lang') or '-':<12} "
               f"quality={x.get('quality_score')} verdict={x.get('llm_verdict') or '-'} "
               f"trend_score={x.get('trend_score')}")
-    print("-- 探索(fail/探索池) --")
+    print("-- 观察中(探索池轮转) --")
     for x in cols.get("explore") or []:
         print(f"  {x['full_name']:<36} {x.get('lang') or '-':<12} "
               f"cycle={x.get('cycle')} draw_count={x.get('draw_count')}")
@@ -518,12 +529,11 @@ def print_daily_report(report):
               f"/ 候选 {s.get('candidates')} — {s['note']}")
     stats = report.get("stats") or {}
     print(f"统计: unknown={stats.get('unknown')} pass={stats.get('pass')} fail={stats.get('fail')}")
-    if stats.get("unknown"):
-        print("结论: unknown 冒头 ✓")
+    print("说明: 分栏由 trend_score 名次决定;gate(unknown/pass/fail)仅作每项旁注标签")
     ub = report.get("unknown_breakdown") or {}
     if ub.get("coverage_gap"):
         lang_txt = ", ".join(f"{k}×{v}" for k, v in (ub.get("languages") or {}).items())
-        print(f"注: unknown 中 {ub['coverage_gap']} 条语言不在市场信号 seed(覆盖率缺口,≠ 项目质量): {lang_txt}")
+        print(f"注: unknown 标签中 {ub['coverage_gap']} 条语言不在市场信号 seed(覆盖率缺口,≠ 项目质量): {lang_txt}")
     if ub.get("stale_signal"):
         print(f"注: unknown 中 {ub['stale_signal']} 条信号已过期(>30d)")
     if report.get("llm_status") == "unavailable":

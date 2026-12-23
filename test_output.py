@@ -39,7 +39,6 @@ class TestOutputDaily(unittest.TestCase):
             row("php/framework", "PHP"),            # 信号过期 → unknown(stale)
             row("rust/crate", "Rust"),              # pass
         ])
-        self.assertIn("unknown 冒头 ✓", text)
         self.assertIn("覆盖率缺口", text)
         self.assertIn("Zig×1", text)
         self.assertIn("Elixir×1", text)
@@ -47,8 +46,8 @@ class TestOutputDaily(unittest.TestCase):
 
     def test_no_coverage_gap_note_when_all_covered(self):
         text = self._run([row("rust/crate", "Rust")])
-        self.assertIn("unknown 为空 ✗", text)
         self.assertNotIn("覆盖率缺口", text)
+        self.assertIn("gate 仅作每项旁注标签", text)
 
 
 if __name__ == "__main__":

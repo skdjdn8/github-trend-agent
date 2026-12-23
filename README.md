@@ -88,7 +88,7 @@ python main.py --review --config llm_providers.json --db data/trend_agent.db --d
 
 ## LLM 两级评判(⑤)
 
-- 模块:`llm.py`。只对 **gate=pass** 的项目执行;`unknown` 是新面孔主角、不做需求信号重判;`fail` 进探索池。
+- 模块:`llm.py`。P0 起对 daily 的「值得关注」候选(按热度列前,与 gate 无关)执行;gate 退场为每项旁注标签。
 - 两级流程:**便宜模型 verdict → 强模型 rubric**。
   - 便宜模型只判断「是否值得进入强模型 rubric」,不评估就业前景、不输出分数。
   - `strong_yes` / `weak_yes` → 进入强模型;`no` → 跳过强模型(记录 `skipped_cheap_no`)。
@@ -296,15 +296,15 @@ schtasks /Create /F /SC WEEKLY /D SUN /ST 10:00 /TN "TrendAgent-Weekly" ^
 
 ## daily(v5 四栏)与 weekly
 
-- **daily**:`daily_report.py`。四栏:新面孔(`unknown`,主角,默认 5)、熟悉项(`pass`,配角,默认 3,
-  按 LLM 强模型 `quality_score`/verdict 排序,画像存在时叠加少量 `profile_boost`;LLM 不可用时回退 `trend_score`)、
-  探索(`fail`/探索池,默认 2,配额受画像探索预算上限约束)、关注池变化(`added/removed/changed`)。
-  候选不足时标注 `shortfall`;报告文件 `daily-<date>.md/.json`;同日幂等复用。
-  - 只消费 DB 中已有 `scores` / `repos.gate_result` / LLM 结果;forks/stars 不作为 gate 输入。
-  - 落库:`picks`(channel=`unknown|pass|explore`)、`daily_reports`。
+- **daily**(P0 路由):`daily_report.py`。**四栏由 `trend_score` 名次驱动,gate 退场为每项旁注标签**:
+  新热点 = 热度前 5;值得关注 = 接下来 3 个(LLM 深判 `quality_score`/verdict,画像存在时叠加少量 `profile_boost`;
+  LLM 不可用时回退 `trend_score`);观察中 = 长尾注入探索池后轮转抽取(默认 2,配额受画像探索预算上限约束);
+  关注池变化(`added/removed/changed`)。候选不足时标注 `shortfall`;报告文件 `daily-<date>.md/.json`;同日幂等复用。
+  - 只消费 DB 中已有 `scores` / `repos.gate_result`(仅标签) / LLM 结果;forks/stars 不作为 gate 输入。
+  - 落库:`picks`(channel=`unknown|pass|explore`,**channel 名为历史遗留,不再对应 gate 路由**)、`daily_reports`。
 - **weekly**:`weekly.py`。完整 top10 + 确定性主题 + 动量(真实快照差值 `snapshot`,缺上周快照标 `proxy`);
   落库 `weekly_reports`,文件 `weekly-<YYYY-Www>.md/.json`,同周幂等复用。
-- **探索池**:`explore.py`。只收纳 `fail`/显式 seed;轮转不重复,耗尽进入下一周期;重复注入幂等;
+- **探索池**:`explore.py`。P0 起由长尾(热度排名之外)注入 + 显式 seed;轮转不重复,耗尽进入下一周期;重复注入幂等;
   画像存在时 `draw(..., pref_fn=...)` 仅按偏好排序优先抽取,不改变轮转/耗尽语义。
 - **关注池**:`watchlist.py` + `watchlist_events`/`watchlist_snapshots`;daily 展示当日变化。
 

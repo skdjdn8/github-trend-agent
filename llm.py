@@ -27,8 +27,8 @@ from datetime import datetime, timezone
 
 import storage
 
-PROMPT_VERSION = "v5-rubric-2"
-CHEAP_PROMPT_VERSION = "v5-cheap-2"
+PROMPT_VERSION = "v5-rubric-3"
+CHEAP_PROMPT_VERSION = "v5-cheap-3"
 STRONG_VERDICTS = ("strong_yes", "weak_yes", "no")
 SCORE_KEYS = ("problem", "trend", "substance", "growth", "lifecycle")
 SCORE_WEIGHT_ORDER = ("trend", "substance", "growth", "problem", "lifecycle")
@@ -39,7 +39,7 @@ SCORE_WEIGHTS = {
     "problem": 0.10,
     "lifecycle": 0.10,
 }
-BASELINE_PROMPT_VERSION = "v5-rubric-2"
+BASELINE_PROMPT_VERSION = "v5-rubric-3"
 QUALITY_TOLERANCE = 0.05
 EVIDENCE_LEVELS = ("SELF", "DATA")
 MAX_README_EXCERPT = 4000
@@ -206,7 +206,7 @@ def should_run_strong(cheap_result):
 _STRONG_PROMPT = """你是技术尽职调查员。对一个 GitHub 项目,评估其「实质与趋势质量」,输出
 结构化、可复现、有证据约束的结果。你的输出用于关注池排序与推送文案。
 
-【注意:需求信号(语言方向需求 + 采用证据)已由上游 gate 判定,你不得重复评估就业前景,只评「实质与趋势质量」】
+【注意:语言方向需求标签已由上游 gate 给出,你不得重复评估就业前景,只评「实质与趋势质量」】
 
 【评估对象】
 - 项目: __FULL_NAME__
@@ -254,7 +254,7 @@ __README_EXCERPT__
 - 同一 repo 若 (README SHA + 最新 commit SHA + release 数) 无变化,不重判,复用上次分数
 """
 
-_CHEAP_PROMPT = """你是技术筛选助手。上游 gate 已判定该项目有需求信号(pass)。
+_CHEAP_PROMPT = """你是技术筛选助手。该项目是今日 GitHub 热度榜前列的候选。
 你的唯一任务:判断它是否值得进入强模型 rubric 深判。不要评估就业前景,不要输出分数。
 
 【项目】__FULL_NAME__
@@ -424,7 +424,7 @@ def build_trend_prompt(report, market=None):
     """把日报内容拼成一段供 LLM 综合解读的上下文。"""
     lines = [f"日期: {report.get('date')}"]
     columns = report.get("columns") or {}
-    for label, key in (("值得关注(有需求信号)", "familiar"), ("新热点(需求待确认)", "new_faces")):
+    for label, key in (("值得关注(LLM 深判)", "familiar"), ("新热点", "new_faces")):
         items = columns.get(key) or []
         if not items:
             continue
@@ -828,19 +828,11 @@ def _resolve_repo_id(conn, ctx, repo_id=None):
 
 
 def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None, calibration=None):
-    """对单个 gate=pass 项目执行 cheap → strong 两级评判(含缓存/校验/降级)。
+    """对单个候选项目执行 cheap → strong 两级评判(含缓存/校验/降级)。
 
+    P0 起不再按 gate 过滤:调用方(如 daily_report 的「值得关注」候选)传入哪些行就评判哪些。
     calibration: 可选离线校准设置(仅 enabled+ready 时生效:校准权重/few-shot/prompt+缓存版本)。
-    为 None 或未启用时行为与 v5 基线完全一致。
     """
-    gate_result = ctx.get("gate_result")
-    if gate_result != "pass":
-        return {
-            "status": "not_applicable",
-            "llm_status": llm_status(provider),
-            "reason": f"gate={gate_result}; 仅 pass 执行 LLM 评判",
-            "strong": None, "cheap": None, "errors": [],
-        }
     status = llm_status(provider)
     if provider is None or not provider.available():
         return {
@@ -986,18 +978,9 @@ def judge_repo(conn, ctx, provider, date=None, cfg=None, repo_id=None, calibrati
 
 
 def judge_rows(conn, rows, provider, date=None, cfg=None, market=None, calibration=None):
-    """对评分行批量执行 LLM 评判:只对 gate=pass 调用 provider;返回 {full_name: result}。"""
+    """对评分行批量执行 LLM 评判(P0 起不再按 gate 过滤,传入哪些行就评判哪些);返回 {full_name: result}。"""
     out = {}
     for row in rows:
-        gate_result = row.get("gate_result") or row.get("route")
-        if gate_result != "pass":
-            out[row.get("full_name")] = {
-                "status": "not_applicable",
-                "llm_status": llm_status(provider),
-                "reason": f"gate={gate_result}; 仅 pass 执行 LLM 评判",
-                "strong": None, "cheap": None, "errors": [],
-            }
-            continue
         ctx = row.get("llm_context") or build_context(row, market=market)
         res = judge_repo(conn, ctx, provider, date=date, cfg=cfg,
                          repo_id=row.get("repo_id"), calibration=calibration)

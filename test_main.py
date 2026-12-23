@@ -186,8 +186,8 @@ class TestTrendAndMock(unittest.TestCase):
             rc = main.main(["--mock"])
         text = out.getvalue()
         self.assertEqual(rc, 0)
-        self.assertIn("统计: unknown=1 pass=3 fail=1", text)
-        self.assertIn("unknown 冒头 ✓", text)
+        self.assertIn("统计(gate 标签分布): unknown=1 pass=3 fail=1", text)
+        self.assertIn("今日热度榜", text)
         self.assertIn("fun/php-blog", text)
         self.assertIn("ziglang/zig", text)
 

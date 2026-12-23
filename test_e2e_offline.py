@@ -27,7 +27,7 @@ class TestOfflineE2E(unittest.TestCase):
         rc, out = self._run(["--offline", "--db", self.db])
         self.assertEqual(rc, 0)
         for text in ["市场信号", "T0 fixture", "每语言桶≥2 满足", "Tier1 fixture", "Tier2 fixture",
-                     "trend_score:", "统计: unknown=2 pass=12 fail=1", "unknown 冒头 ✓",
+                     "trend_score:", "统计(gate 标签分布): unknown=2 pass=12 fail=1",
                      "冷启动代理", "落库("]:
             self.assertIn(text, out, text)
         self.assertIn("·adopted", out)
@@ -39,7 +39,7 @@ class TestOfflineE2E(unittest.TestCase):
             self.assertEqual(count("repos"), 15)
             self.assertEqual(count("snapshots"), 39)       # 15 今日 + 8*3 历史
             self.assertEqual(count("scores"), 15)
-            self.assertEqual(count("picks"), 6)
+            self.assertEqual(count("picks"), 10)       # 新热点5 + 值得关注3 + 观察中2
             self.assertEqual(count("runs"), 1)
             self.assertEqual(count("market_signal_table"), 7)
 
@@ -87,7 +87,7 @@ class TestOfflineE2E(unittest.TestCase):
             self.assertEqual(count("repos"), 15)
             self.assertEqual(count("snapshots"), 39)
             self.assertEqual(count("scores"), 15)
-            self.assertEqual(count("picks"), 6)
+            self.assertEqual(count("picks"), 10)
             self.assertEqual(count("runs"), 2)              # runs 追加记录
         finally:
             conn.close()
@@ -107,7 +107,7 @@ class TestOfflineE2E(unittest.TestCase):
             conn.close()
         rc_mem, out_mem = self._run(["--offline", "--db", ":memory:"])
         self.assertEqual(rc_mem, 0)
-        self.assertIn("unknown 冒头 ✓", out_mem)
+        self.assertIn("今日热度榜", out_mem)
 
 
 if __name__ == "__main__":

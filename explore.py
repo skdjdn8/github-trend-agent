@@ -168,11 +168,26 @@ def remove_repo(conn, full_name):
 
 
 def inject_fail_rows(conn, rows, source="gate_fail"):
-    """把 gate=fail 的候选注入探索池;pass/unknown 绝不进入。返回新增条数。"""
+    """把 gate=fail 的候选注入探索池;pass/unknown 绝不进入。返回新增条数。
+
+    兼容旧调用;P0 起 daily 改用 inject_rows(按 trend_score 长尾注入)。
+    """
     added = 0
     for r in rows or []:
         route = r.get("route") or r.get("gate_result")
         if route != "fail":
+            continue
+        res = add_repo(conn, r["full_name"], source=source)
+        if res["added"]:
+            added += 1
+    return added
+
+
+def inject_rows(conn, rows, source="long_tail"):
+    """把给定候选行全部注入探索池(不做 gate 过滤)。返回新增条数。"""
+    added = 0
+    for r in rows or []:
+        if not r.get("full_name"):
             continue
         res = add_repo(conn, r["full_name"], source=source)
         if res["added"]:

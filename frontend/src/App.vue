@@ -88,7 +88,7 @@ onMounted(() => {
       </div>
       <div v-if="showIntro" class="intro-body">
         <p>这个页面每天帮你从 GitHub 上「最近新出现、正在涨星」的项目里，挑出<b>既热门、语言方向又有需求</b>的几个。</p>
-        <p>三个栏位：<b>🔥 新热点</b>（很火，但需求待确认）、<b>✅ 值得关注</b>（又火、需求上升/平稳）、<b>⏳ 观察中</b>（需求走低）。</p>
+        <p>三个栏位：<b>🔥 新热点</b>（按热度分排名前列）、<b>✅ 值得关注</b>（热度列前，AI 深判质量）、<b>⏳ 观察中</b>（探索池轮转）。语言需求只是每项的旁注标签，不决定分栏。</p>
         <p>你在项目上点 👍👎，它就会记住你的偏好，越用越贴合你。</p>
       </div>
     </div>
@@ -118,9 +118,9 @@ onMounted(() => {
     <template v-else>
       <div class="kpi-row">
         <StatTile label="追踪的项目" :value="totalRepos" hint="已评分" />
-        <StatTile label="🔥 新热点" :value="daily?.stats.unknown ?? '-'" hint="火，但需求待确认" />
-        <StatTile label="✅ 值得关注" :value="daily?.stats.pass ?? '-'" hint="又火、需求上升/平稳" />
-        <StatTile label="⏳ 观察中" :value="daily?.stats.fail ?? '-'" hint="需求走低" />
+        <StatTile label="🔥 新热点" :value="daily?.stats.selected.new_faces ?? '-'" hint="按热度分排名前列" />
+        <StatTile label="✅ 值得关注" :value="daily?.stats.selected.familiar ?? '-'" hint="热度列前 · AI 深判" />
+        <StatTile label="⏳ 观察中" :value="daily?.stats.selected.explore ?? '-'" hint="探索池轮转" />
       </div>
 
       <div class="grid">

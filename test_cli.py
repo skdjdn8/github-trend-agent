@@ -113,7 +113,7 @@ class TestDbCli(unittest.TestCase):
             os.environ.pop("TREND_AGENT_DB", None)
             rc = main.main(["--mock"])
         self.assertEqual(rc, 0)
-        self.assertIn("统计: unknown=1 pass=3 fail=1", out.getvalue())
+        self.assertIn("统计(gate 标签分布): unknown=1 pass=3 fail=1", out.getvalue())
 
 
 if __name__ == "__main__":

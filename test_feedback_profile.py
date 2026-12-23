@@ -238,7 +238,7 @@ class TestProfile(TempDbCase):
     def test_profile_empty_no_boost_and_daily_unchanged(self):
         add_repo(self.conn, "go/a", "Go", gate_result="pass", trend=0.5)
         add_repo(self.conn, "py/b", "Python", gate_result="pass", trend=0.4)
-        cfg = config.AgentConfig()
+        cfg = config.AgentConfig(daily_new_faces=0)   # P0:新热点配额 0,两行都进「值得关注」
         report = daily_report.generate_daily(
             self.conn, DATE, cfg=cfg, provider=llm.MockLLMProvider(),
             market=MARKET, report_dir=os.path.join(self._tmp.name, "r"), mock_llm=True)
@@ -250,7 +250,7 @@ class TestProfile(TempDbCase):
     def test_daily_boost_reorders_familiar_but_never_changes_gate(self):
         add_repo(self.conn, "go/a", "Go", gate_result="pass", trend=0.5)
         add_repo(self.conn, "py/b", "Python", gate_result="pass", trend=0.4)
-        cfg = config.AgentConfig()
+        cfg = config.AgentConfig(daily_new_faces=0)   # P0:两行都进「值得关注」以验证 boost 重排
 
         def strong(name):
             scores = {"problem": 4, "trend": 4, "substance": 4, "growth": 4, "lifecycle": 4}
