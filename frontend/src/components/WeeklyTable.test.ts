@@ -41,14 +41,14 @@ describe('WeeklyTable', () => {
     expect(names).toEqual(['b/two', 'a/one', 'c/three'])
   })
 
-  it('显示涨星数与就业前景', () => {
+  it('显示涨星数与需求信号', () => {
     const w = mount(WeeklyTable, { props: { weekly: weekly() } })
     expect(w.text()).toContain('本周涨幅榜')
     expect(w.text()).toContain('+50 星')
     expect(w.text()).toContain('+10 星')
     expect(w.text()).toContain('无快照')
-    expect(w.text()).toContain('有前景')
-    expect(w.text()).toContain('衰落')
+    expect(w.text()).toContain('有需求')
+    expect(w.text()).toContain('需求走低')
     expect(w.text()).toContain('待确认')
   })
 

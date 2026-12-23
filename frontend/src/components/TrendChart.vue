@@ -21,7 +21,7 @@ function tooltip(r: Repo): string {
     `语言: ${r.lang ?? '-'}`,
     `热度分: ${fmt(r.trend_score)}`,
     r.stars != null ? `stars: ${r.stars}` : '',
-    `就业前景: ${gateLabel(r.gate_result)}`,
+    `需求信号: ${gateLabel(r.gate_result)}`,
   ]
     .filter(Boolean)
     .join('\n')

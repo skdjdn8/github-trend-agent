@@ -15,6 +15,7 @@ from datetime import datetime
 # 二进制 release 的仓库有意义,且与 stars 一样可能被刷量污染。
 DEFAULT_ADOPTION_MIN_DEPENDENTS = 1
 DEFAULT_ADOPTION_MIN_DOWNLOADS = 1000
+DEFAULT_STALE_DAYS = 30                  # market_signal 超过该天数视为过期 → gate unknown
 DEFAULT_TOP_N = 40
 DEFAULT_TIER2_N = 30
 DEFAULT_WINDOW_DAYS = 90
@@ -56,6 +57,7 @@ class AgentConfig:
     offline: bool = False
     adoption_min_dependents: int = DEFAULT_ADOPTION_MIN_DEPENDENTS
     adoption_min_downloads: int = DEFAULT_ADOPTION_MIN_DOWNLOADS
+    stale_days: int = DEFAULT_STALE_DAYS
     search_max_queries: int = DEFAULT_SEARCH_MAX_QUERIES
     tier2_budget_calls: int = 0             # 0 表示不额外限制(仅由上层额度控制)
     db_path: str = ""
@@ -93,6 +95,7 @@ class AgentConfig:
 _ENV_INT = {
     "ADOPTION_MIN_DEPENDENTS": "adoption_min_dependents",
     "ADOPTION_MIN_DOWNLOADS": "adoption_min_downloads",
+    "TREND_AGENT_STALE_DAYS": "stale_days",
     "TREND_AGENT_TOP_N": "top_n",
     "TREND_AGENT_TIER2_N": "tier2_n",
     "TREND_AGENT_WINDOW_DAYS": "window_days",
@@ -130,6 +133,22 @@ def _coerce_int(name, value):
     return v
 
 
+def _coerce_bool(name, value):
+    """严格解析布尔:只接受真布尔,或 true/false 字符串(容错大小写)。
+
+    绝不能用 bool(v)——bool("false") == True,会把字符串 "false" 静默反转。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+    raise ValueError(f"配置项 {name} 需要布尔值(true/false),得到 {value!r}")
+
+
 def load_config(config_path=None, env=None):
     """读取 JSON 配置文件(可选)+ 环境变量覆盖;CLI 参数由调用方再覆盖。"""
     env = os.environ if env is None else env
@@ -151,7 +170,7 @@ def load_config(config_path=None, env=None):
             if k not in valid:
                 raise ValueError(f"未知配置项: {k}")
             if isinstance(getattr(cfg, k), bool):
-                setattr(cfg, k, bool(v))
+                setattr(cfg, k, _coerce_bool(k, v))
             elif isinstance(getattr(cfg, k), int):
                 setattr(cfg, k, _coerce_int(k, v))
             else:
@@ -170,6 +189,8 @@ def load_config(config_path=None, env=None):
         raise ValueError("window_days 必须 >= 1")
     if cfg.adoption_min_dependents < 0 or cfg.adoption_min_downloads < 0:
         raise ValueError("adoption 门槛不能为负")
+    if cfg.stale_days < 1:
+        raise ValueError("stale_days 必须 >= 1")
     if cfg.search_max_queries < 1:
         raise ValueError("search_max_queries 必须 >= 1")
     if cfg.daily_new_faces < 0 or cfg.daily_familiar < 0 or cfg.daily_explore < 0:

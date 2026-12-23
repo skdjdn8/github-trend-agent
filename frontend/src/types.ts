@@ -187,3 +187,23 @@ export interface DashboardError {
   message: string
   context?: string
 }
+
+// ---- 扫描后台任务 ----
+
+export interface ScanJob {
+  job_id: string
+  status: 'running' | 'done' | 'error'
+  phase?: string
+  progress?: number
+  started_at: string
+  finished_at?: string | null
+  result?: {
+    rc: number
+    mode: 'real' | 'offline'
+    note: string
+    db_path: string
+    daily_dates: string[]
+    weekly_weeks: string[]
+  } | null
+  error?: string | null
+}

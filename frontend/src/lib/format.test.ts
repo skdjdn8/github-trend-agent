@@ -31,8 +31,8 @@ describe('gateBadge', () => {
 
 describe('gateLabel', () => {
   it('翻译三种 gate 为中文', () => {
-    expect(gateLabel('pass')).toBe('有前景')
-    expect(gateLabel('fail')).toBe('衰落')
+    expect(gateLabel('pass')).toBe('有需求')
+    expect(gateLabel('fail')).toBe('需求走低')
     expect(gateLabel('unknown')).toBe('待确认')
     expect(gateLabel(null)).toBe('待确认')
     expect(gateLabel(undefined)).toBe('待确认')
@@ -81,8 +81,8 @@ describe('prospectReason', () => {
   it('fail + declining → 未被采用', () => {
     expect(prospectReason('PHP', 'fail', signals)).toContain('未被采用')
   })
-  it('unknown → 暂无就业需求数据', () => {
-    expect(prospectReason('Zig', 'unknown', signals)).toContain('暂无就业需求数据')
+  it('unknown → 暂无需求数据', () => {
+    expect(prospectReason('Zig', 'unknown', signals)).toContain('暂无需求数据')
   })
 })
 

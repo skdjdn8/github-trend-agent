@@ -30,7 +30,7 @@ function momentumText(value: number | null): string {
     <h2>本周涨幅榜 <span class="muted">{{ weekly.week }} · 按本周涨星数排序</span></h2>
     <table>
       <thead>
-        <tr><th class="num">#</th><th>项目</th><th>语言</th><th class="num">本周涨星</th><th>就业前景</th></tr>
+        <tr><th class="num">#</th><th>项目</th><th>语言</th><th class="num">本周涨星</th><th>需求信号</th></tr>
       </thead>
       <tbody>
         <tr v-for="(e, i) in byMomentum" :key="e.full_name">

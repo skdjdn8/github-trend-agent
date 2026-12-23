@@ -1,7 +1,7 @@
 """LLM 两级评判(v5 ⑤):便宜模型 verdict → 强模型 rubric。
 
 流程与边界:
-  - 只对 gate=pass 的项目执行;unknown(新面孔主角)不做就业价值重判;fail 进探索池。
+  - 只对 gate=pass 的项目执行;unknown(新面孔主角)不做需求信号重判;fail 进探索池。
   - 便宜模型只决定「是否值得进入强模型 rubric」:
       * strong_yes / weak_yes → 进入强模型
       * no → 跳过强模型(记录 skipped_cheap_no)
@@ -27,8 +27,8 @@ from datetime import datetime, timezone
 
 import storage
 
-PROMPT_VERSION = "v5-rubric-1"
-CHEAP_PROMPT_VERSION = "v5-cheap-1"
+PROMPT_VERSION = "v5-rubric-2"
+CHEAP_PROMPT_VERSION = "v5-cheap-2"
 STRONG_VERDICTS = ("strong_yes", "weak_yes", "no")
 SCORE_KEYS = ("problem", "trend", "substance", "growth", "lifecycle")
 SCORE_WEIGHT_ORDER = ("trend", "substance", "growth", "problem", "lifecycle")
@@ -39,7 +39,7 @@ SCORE_WEIGHTS = {
     "problem": 0.10,
     "lifecycle": 0.10,
 }
-BASELINE_PROMPT_VERSION = "v5-rubric-1"
+BASELINE_PROMPT_VERSION = "v5-rubric-2"
 QUALITY_TOLERANCE = 0.05
 EVIDENCE_LEVELS = ("SELF", "DATA")
 MAX_README_EXCERPT = 4000
@@ -206,7 +206,7 @@ def should_run_strong(cheap_result):
 _STRONG_PROMPT = """你是技术尽职调查员。对一个 GitHub 项目,评估其「实质与趋势质量」,输出
 结构化、可复现、有证据约束的结果。你的输出用于关注池排序与推送文案。
 
-【注意:就业价值打标已由上游 gate 完成,你不得重复计算就业价值】
+【注意:需求信号(语言方向需求 + 采用证据)已由上游 gate 判定,你不得重复评估就业前景,只评「实质与趋势质量」】
 
 【评估对象】
 - 项目: __FULL_NAME__
@@ -254,8 +254,8 @@ __README_EXCERPT__
 - 同一 repo 若 (README SHA + 最新 commit SHA + release 数) 无变化,不重判,复用上次分数
 """
 
-_CHEAP_PROMPT = """你是技术筛选助手。上游 gate 已判定该项目有就业价值信号(pass)。
-你的唯一任务:判断它是否值得进入强模型 rubric 深判。不要评估就业价值,不要输出分数。
+_CHEAP_PROMPT = """你是技术筛选助手。上游 gate 已判定该项目有需求信号(pass)。
+你的唯一任务:判断它是否值得进入强模型 rubric 深判。不要评估就业前景,不要输出分数。
 
 【项目】__FULL_NAME__
 【语言/主题】__LANG_TOPICS__
@@ -424,7 +424,7 @@ def build_trend_prompt(report, market=None):
     """把日报内容拼成一段供 LLM 综合解读的上下文。"""
     lines = [f"日期: {report.get('date')}"]
     columns = report.get("columns") or {}
-    for label, key in (("值得关注(有就业前景)", "familiar"), ("新热点(前景待确认)", "new_faces")):
+    for label, key in (("值得关注(有需求信号)", "familiar"), ("新热点(需求待确认)", "new_faces")):
         items = columns.get(key) or []
         if not items:
             continue

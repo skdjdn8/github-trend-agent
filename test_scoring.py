@@ -201,6 +201,14 @@ class TestProxyAndBuckets(unittest.TestCase):
         self.assertTrue(by["a/proxy"]["is_proxy"])
         self.assertEqual(by["a/proxy"]["growth"], 0.5)      # 代理组独立分位数(n=1)
 
+    def test_invalid_created_at_rows_are_skipped_not_crash(self):
+        rows = scoring.trend_score([
+            repo("a/good", created=CREATED),
+            repo("b/null", created=None),
+            repo("c/bad", created="not-a-date"),
+        ], NOW)
+        self.assertEqual([r["full_name"] for r in rows], ["a/good"])
+
 
 if __name__ == "__main__":
     unittest.main()

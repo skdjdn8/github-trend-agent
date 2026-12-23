@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import StatTile from './components/StatTile.vue'
 import TrendChart from './components/TrendChart.vue'
 import DailyReport from './components/DailyReport.vue'
@@ -23,8 +23,10 @@ const {
   error,
   scanMode,
   scanNote,
+  scanProgress,
   adminKey,
   setAdminKey,
+  clearAdminKey,
   load,
   scan,
   sendFeedback,
@@ -32,6 +34,11 @@ const {
 
 const showIntro = ref(true)
 const showKeyInput = ref(false)
+
+// 鉴权失败(401/503)时自动展开密钥输入框,让用户能立刻补填/修正
+watch(error, (e) => {
+  if (e && (e.status === 401 || e.status === 503)) showKeyInput.value = true
+})
 
 onMounted(load)
 </script>
@@ -41,7 +48,7 @@ onMounted(load)
     <header>
       <div>
         <h1>GitHub 趋势 Agent</h1>
-        <div class="subtitle">每天从 GitHub 新项目里，帮你挑出「又火、又有就业前景」的那几个</div>
+        <div class="subtitle">每天从 GitHub 新项目里，帮你挑出「正在涨星、语言方向又有需求」的那几个</div>
       </div>
       <div class="actions">
         <span class="status-dot" :class="error ? 'off' : 'ok'"></span>
@@ -51,19 +58,21 @@ onMounted(load)
         <span v-if="scanMode" class="badge" :class="scanMode === 'real' ? 'pass' : 'unknown'" :title="scanNote">
           {{ scanMode === 'real' ? '真实数据' : '演示数据' }}
         </span>
-        <button :title="adminKey ? '已设置管理密钥' : '设置管理密钥(用于扫描/反馈)'" @click="showKeyInput = !showKeyInput">
-          {{ adminKey ? '🔑✓' : '🔑' }}
+        <button :title="adminKey ? '已保存管理密钥(点击修改)' : '设置管理密钥(用于扫描/反馈)'" @click="showKeyInput = !showKeyInput">
+          {{ adminKey ? '🔑 已保存' : '🔑 设置密钥' }}
         </button>
-        <input
-          v-if="showKeyInput"
-          v-model="adminKey"
-          type="password"
-          placeholder="管理密钥"
-          style="width: 120px"
-          @change="setAdminKey(adminKey)"
-        />
+        <template v-if="showKeyInput">
+          <input
+            v-model="adminKey"
+            type="password"
+            placeholder="管理密钥（ADMIN_API_KEY）"
+            style="width: 180px"
+            @change="setAdminKey(adminKey)"
+          />
+          <button v-if="adminKey" title="清除已保存的管理密钥" @click="clearAdminKey">清除</button>
+        </template>
         <button class="primary" :disabled="scanning" @click="scan">
-          {{ scanning ? '扫描中…' : dailyDates.length ? '重新扫描' : '扫描数据' }}
+          {{ scanning ? (scanProgress || '扫描中…') : dailyDates.length ? '重新扫描' : '扫描数据' }}
         </button>
       </div>
     </header>
@@ -74,8 +83,8 @@ onMounted(load)
         <button @click="showIntro = !showIntro">{{ showIntro ? '收起' : '展开' }}</button>
       </div>
       <div v-if="showIntro" class="intro-body">
-        <p>这个页面每天帮你从 GitHub 上「最近新出现、正在涨星」的项目里，挑出<b>既热门、又有就业前景</b>的几个。</p>
-        <p>三个栏位：<b>🔥 新热点</b>（很火，但就业前景待确认）、<b>✅ 值得关注</b>（又火又有前景）、<b>⏳ 观察中</b>（技术栈在衰落）。</p>
+        <p>这个页面每天帮你从 GitHub 上「最近新出现、正在涨星」的项目里，挑出<b>既热门、语言方向又有需求</b>的几个。</p>
+        <p>三个栏位：<b>🔥 新热点</b>（很火，但需求待确认）、<b>✅ 值得关注</b>（又火、需求上升/平稳）、<b>⏳ 观察中</b>（需求走低）。</p>
         <p>你在项目上点 👍👎，它就会记住你的偏好，越用越贴合你。</p>
       </div>
     </div>
@@ -96,7 +105,7 @@ onMounted(load)
       <div class="card" style="text-align: center; padding: 48px 18px">
         <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px">还没有数据</div>
         <div class="empty" style="margin-bottom: 16px">
-          点击「扫描数据」跑一次离线闭环（fixture + mock LLM，不联网），即可看到趋势榜与日报。
+          先在顶部点「🔑 设置密钥」填入你的 ADMIN_API_KEY，再点击「扫描数据」跑一次。
         </div>
         <button class="primary" :disabled="scanning" @click="scan">扫描数据</button>
       </div>
@@ -105,9 +114,9 @@ onMounted(load)
     <template v-else>
       <div class="kpi-row">
         <StatTile label="追踪的项目" :value="totalRepos" hint="已评分" />
-        <StatTile label="🔥 新热点" :value="daily?.stats.unknown ?? '-'" hint="火，但就业前景待确认" />
-        <StatTile label="✅ 值得关注" :value="daily?.stats.pass ?? '-'" hint="又火又有就业前景" />
-        <StatTile label="⏳ 观察中" :value="daily?.stats.fail ?? '-'" hint="技术栈在衰落" />
+        <StatTile label="🔥 新热点" :value="daily?.stats.unknown ?? '-'" hint="火，但需求待确认" />
+        <StatTile label="✅ 值得关注" :value="daily?.stats.pass ?? '-'" hint="又火、需求上升/平稳" />
+        <StatTile label="⏳ 观察中" :value="daily?.stats.fail ?? '-'" hint="需求走低" />
       </div>
 
       <div class="grid">
@@ -127,7 +136,8 @@ onMounted(load)
         <div class="card">
           <h2>关于数据</h2>
           <p class="empty" style="line-height: 1.6">
-            顶部「扫描」会自动判断：<b>配置了 GH_TOKEN → 真实 GitHub 扫描</b>；未配置 → <b>离线演示数据</b>（fixture + mock，明确标记、不代表真实结果）。
+            顶部的「扫描」/ 反馈按钮需要先在 🔑 填入管理密钥（.env 里的 ADMIN_API_KEY）。
+            扫描会自动判断：<b>配置了 GH_TOKEN → 真实 GitHub 扫描</b>；未配置 → <b>离线演示数据</b>（fixture + mock，明确标记、不代表真实结果）。
             真实扫描还需配置 LLM key 才有 AI 深判，否则「值得关注」栏回退为按热度排序。
           </p>
         </div>

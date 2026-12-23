@@ -492,10 +492,13 @@ def _run_weekly(cfg, args):
         conn.close()
 
 
-def _run_real(cfg, now):
+def _run_real(cfg, now, progress=None):
+    """真实 GitHub 扫描。progress(phase, done, total) 可选,用于后台任务上报进度(0-100)。"""
+    prog = progress or (lambda phase, done=0, total=100, note=None: None)
     token = os.environ.get("GH_TOKEN")
     search_remaining = None
     core_remaining = None
+    prog("限流预检", 5, 100)
     try:
         res = gh_rate_limit(token)
         core = res.get("core", {})
@@ -513,6 +516,7 @@ def _run_real(cfg, now):
     skipped = len(all_queries) - len(plan)
     print(f"T0 查询计划: window_days={cfg.window_days} 年龄桶可达={tiers.reachable_age_buckets(cfg.window_days)} "
           f"queries={len(plan)}/{len(all_queries)}" + (f" skipped={skipped}(受 Search 额度约束)" if skipped else ""))
+    prog("T0 搜索", 15, 100)
     try:
         cands = tier0_search(token, now, queries=[p["query"] for p in plan])
     except GhError as e:
@@ -526,6 +530,7 @@ def _run_real(cfg, now):
         print(f"T0 桶配额未满(样本不足): {shortfalls}")
     top_names = [c["full_name"] for c in selected[:top_n]]
     rows = None
+    prog("Tier1 元数据", 30, 100)
     if token:
         try:
             res = tiers.tier1_graphql(top_names, token)
@@ -546,7 +551,14 @@ def _run_real(cfg, now):
             else:
                 print(f"skip {err.get('full_name')}: {err.get('message')}", file=sys.stderr)
 
+    # 缺/坏 created_at 的候选无法算龄/分桶:先剔除并提示,不让一条坏数据终止整轮
+    rows = rows or []
+    rows, bad_created = pipeline.drop_invalid_created_at(rows)
+    if bad_created:
+        print(f"跳过 {len(bad_created)} 条缺/坏 created_at 的候选: {bad_created[:5]}", file=sys.stderr)
+
     tier2_by_name = {}
+    prog("Tier2 深挖", 40, 100)
     if rows and not cfg.skip_tier2:
         limit = min(len(rows), cfg.tier2_n)
         adapter = adapters.get_dependents_adapter()
@@ -555,20 +567,31 @@ def _run_real(cfg, now):
         budget = cfg.tier2_budget_calls
         if not budget and not token and core_remaining is not None:
             budget = max(int(core_remaining) - 1, 0)      # 留 1 次余量,不突破匿名 core 额度
+
+        def _t2_progress(done, total):
+            prog("Tier2 深挖", 40 + (round(done / total * 35) if total else 0), 100)
+
         tier2_by_name = tier2.deep_dive_many(
             [r["full_name"] for r in rows[:limit]], token, now, limit=limit,
-            dependents_adapter=adapter, budget_calls=budget)
+            dependents_adapter=adapter, budget_calls=budget, progress=_t2_progress)
         missing_counts = {}
+        truncated_count = 0
         for d in tier2_by_name.values():
             for f in d.get("missing", []):
                 missing_counts[f] = missing_counts.get(f, 0) + 1
+            if d.get("truncated_fields"):
+                truncated_count += 1
         print(f"Tier2 完成: {len(tier2_by_name)} 个 repo; 缺失字段计数={missing_counts}")
+        if truncated_count:
+            print(f"Tier2 提示: {truncated_count} 个 repo 的 contributors/commits/issues 翻页到上限仍被截断"
+                  f"(大仓库不再静默钉在 100 封顶,但计数可能偏低)")
     elif rows and cfg.skip_tier2:
         print("Tier2 深挖: 已跳过(--skip-tier2)")
 
     market = None
     scored = []
     date = now.strftime("%Y-%m-%d")
+    prog("评分与 gate", 80, 100)
     if rows:
         db_path = storage.resolve_db_path(cfg.db_path or None)
         conn = storage.connect(db_path)
@@ -608,12 +631,14 @@ def _run_real(cfg, now):
         try:
             # 数据已更新:失效当日缓存日报,使其基于最新数据重新生成
             storage.delete_daily_report(conn, date)
+            prog("生成日报", 90, 100)
             report = daily_report.generate_daily(
                 conn, date, cfg=cfg, market=market, report_dir=cfg.report_dir,
                 mock_llm=False)
             daily_report.print_daily_report(report)
         finally:
             conn.close()
+    prog("完成", 100, 100)
     return 0
 
 

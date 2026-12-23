@@ -31,11 +31,12 @@ docker compose up --build -d
 
 | 你填了什么 | 效果 |
 |---|---|
-| 什么都不填 | 跑**离线演示数据**（fixture + mock，能看完整界面效果） |
-| 填了 `GH_TOKEN` | 「扫描」变成**真实 GitHub 扫描**，榜单是真实热门项目 |
+| 什么都不填 | 能看界面，但**点「扫描」会被拒绝**（写操作需要 `ADMIN_API_KEY`） |
+| 填了 `ADMIN_API_KEY` | 「扫描」和「反馈」可用；未填 `GH_TOKEN` 时跑**离线演示数据**（fixture + mock） |
+| 再填 `GH_TOKEN` | 「扫描」变成**真实 GitHub 扫描**，榜单是真实热门项目 |
 | 再填 `LLM_API_KEY` | 「值得关注」栏有 **AI 深判**（否则回退为按热度排序） |
 
-所以你可以**先零配置跑起来看效果**，再逐步补 key 升级成真实工具。
+所以你可以**先零配置跑起来看界面**，再逐步补 key 升级成真实工具。
 
 ## 四、三个 key 从哪申请
 
@@ -53,6 +54,8 @@ GitHub → 右上角头像 → **Settings** → 左侧最底 **Developer setting
 openssl rand -hex 24        # Linux/Mac
 ```
 Windows 没有 openssl 的话，直接手打一串 30 位以上的随机字符也行。
+
+> 注意：`.env.example` 里的 `change-me-to-a-long-random-string` 是**占位值**，不改成自己的随机串时写操作会被后端拒绝（503），避免"所有人都知道密钥"。
 
 ## 五、定时自动更新（可选）
 
@@ -92,6 +95,12 @@ Windows 没有 openssl 的话，直接手打一串 30 位以上的随机字符�
 
 **Q：点「扫描」提示 401？**
 说明 `ADMIN_API_KEY` 没配对。检查 `.env` 里的值和网页顶部 🔑 输入的是否一致。
+
+**Q：点「扫描」提示 503？**
+后端没读到 `ADMIN_API_KEY`，或仍是 `.env.example` 的占位值。检查 `.env` 并重启容器（`docker compose up -d`）。访问 `http://localhost:8000/healthz` 看 `auth_configured` 是否为 `true`（Docker 环境经 `http://localhost:8080/healthz`）。
+
+**Q：我明明没输入密钥，为什么还能扫描？**
+浏览器会把填过一次的密钥存在本地（localStorage）。若顶部显示「🔑 已保存」，说明用的是上次存的密钥；点「清除」即可删掉。若密钥已清除仍能扫描，说明你连的是旧版后端进程——重启后端，并用 `GET /healthz` 的 `auth_configured` + `uptime_seconds` 确认跑的是最新代码。
 
 **Q：扫描完还是演示数据？**
 顶部徽标显示「演示数据」说明 `GH_TOKEN` 没被读到。确认 `.env` 里 `GH_TOKEN=ghp_...` 没有空格、且 `docker compose up -d` 已重新启动生效。

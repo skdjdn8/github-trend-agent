@@ -27,7 +27,7 @@ export async function fetchJSON<T>(url: string, opts?: RequestInit): Promise<T> 
     throw {
       kind: 'http',
       status: res.status,
-      message: body || res.statusText,
+      message: errorDetail(body) || res.statusText,
       context: url,
     } satisfies DashboardError
   }
@@ -48,6 +48,26 @@ export function errorText(e: unknown): string {
     return (e as { message: string }).message
   }
   return String(e)
+}
+
+/**
+ * 从 FastAPI 错误响应体里取出可读的 detail（如「管理密钥错误」），
+ * 而不是把整段 `{"detail":"..."}` JSON 原样甩到错误横幅上。
+ */
+export function errorDetail(body: string): string {
+  if (!body) return ''
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (parsed && typeof parsed === 'object' && 'detail' in parsed) {
+      const detail = (parsed as { detail: unknown }).detail
+      if (typeof detail === 'string') return detail
+      if (detail !== null && detail !== undefined) return JSON.stringify(detail)
+      return ''
+    }
+  } catch {
+    /* 不是 JSON，原样返回 */
+  }
+  return body
 }
 
 /** 错误种类 → 人类可读标签，展示在错误横幅上。 */

@@ -23,7 +23,9 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
@@ -107,7 +109,7 @@ app = FastAPI(
     title="GitHub 趋势 Agent API",
     version="1.0.0",
     description=(
-        "发现新 GitHub 项目 → trend_score(热度)→ gate(就业价值三态)→ 两级 LLM 深判 "
+        "发现新 GitHub 项目 → trend_score(热度)→ gate(需求信号三态)→ 两级 LLM 深判 "
         "→ daily/weekly 报告 → 反馈/画像/飞轮/校准。本 API 复用纯标准库核心逻辑,零改动。"
     ),
 )
@@ -139,18 +141,38 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "内部错误"})
 
 
+ADMIN_KEY_PLACEHOLDER = "change-me-to-a-long-random-string"
+
+
+def _admin_key_state() -> str:
+    """管理密钥配置状态:'ok' | 'missing' | 'placeholder'。"""
+    key = os.environ.get(ADMIN_KEY_ENV, "")
+    if not key:
+        return "missing"
+    if key == ADMIN_KEY_PLACEHOLDER:
+        return "placeholder"
+    return "ok"
+
+
 def require_admin(request: Request) -> None:
     """写操作鉴权:要求请求头 X-Admin-Key 与环境变量 ADMIN_API_KEY 匹配(常量时间比较)。
 
-    - 未配置 ADMIN_API_KEY → 写操作被禁用(503),避免"忘了配就裸奔"。
+    - 未配置 ADMIN_API_KEY(或仍是 .env.example 的示例占位值)→ 写操作被禁用(503),
+      避免"忘了配就裸奔",也避免所有人都知道占位值的"假密钥"。
     - 已配置但头不匹配 → 401。
     """
-    key = os.environ.get(ADMIN_KEY_ENV, "")
-    if not key:
+    state = _admin_key_state()
+    if state == "missing":
         raise HTTPException(status_code=503, detail="服务未配置 ADMIN_API_KEY,写操作已禁用")
+    if state == "placeholder":
+        raise HTTPException(
+            status_code=503,
+            detail="ADMIN_API_KEY 仍是示例占位值,请改成你自己的随机密钥后再试")
+    key = os.environ.get(ADMIN_KEY_ENV, "")
     supplied = request.headers.get("X-Admin-Key", "")
-    if not secrets.compare_digest(supplied, key):
-        raise HTTPException(status_code=401, detail="管理密钥错误")
+    # 按字节比较:compare_digest 对含非 ASCII 字符的 str 会抛 TypeError(导致 500 而非 401)
+    if not secrets.compare_digest(supplied.encode("utf-8"), key.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="管理密钥错误(检查顶部 🔑 是否与 .env 的 ADMIN_API_KEY 一致)")
 
 
 class FeedbackIn(BaseModel):
@@ -177,6 +199,7 @@ def healthz():
         return {
             "status": "ok",
             "db_path": _db_path(),
+            "auth_configured": _admin_key_state() == "ok",
             "uptime_seconds": round((_now() - _STARTED_AT).total_seconds(), 1),
             "counts": counts,
             "last_run": {
@@ -190,9 +213,9 @@ def healthz():
         conn.close()
 
 
-@app.get("/api/logs")
+@app.get("/api/logs", dependencies=[Depends(require_admin)])
 def get_logs(lines: int = 100):
-    """返回后端日志的最后 N 行,便于排查问题。"""
+    """返回后端日志的最后 N 行,便于排查问题。需管理密钥(会泄漏内部路径/状态)。"""
     lines = max(min(int(lines), 1000), 1)
     path = _log_path()
     if not os.path.exists(path):
@@ -310,52 +333,111 @@ def post_feedback(item: FeedbackIn):
         conn.close()
 
 
-@app.post("/api/scan", dependencies=[Depends(require_admin)])
-def scan(mode: str = "auto"):
-    """扫描入口。
+# ---------------- 扫描后台任务 ----------------
+# 批处理(真实扫描 + 两级 LLM)可能跑几分钟,不能阻塞在请求线程里。
+# 用进程内任务表 + 后台线程执行,前端拿到 job_id 后轮询 GET /api/scan/{job_id} 看进度。
+_JOBS: dict = {}
+_JOBS_LOCK = threading.Lock()
 
-    - mode="real"     强制真实 GitHub 扫描(无 GH_TOKEN 报 400)
-    - mode="offline"/"m3"  强制离线演示(fixture + mock LLM)
-    - mode="auto"(默认)  有 GH_TOKEN 跑真实,否则降级离线(明确标注)
-    """
+
+def _new_scan_job() -> str:
+    job_id = uuid.uuid4().hex[:12]
+    with _JOBS_LOCK:
+        _JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "running",
+            "phase": "排队中",
+            "progress": 0,
+            "started_at": _now().isoformat(),
+            "finished_at": None,
+            "result": None,
+            "error": None,
+        }
+    return job_id
+
+
+def _set_job(job_id: str, **kw) -> None:
+    with _JOBS_LOCK:
+        _JOBS[job_id].update(kw)
+
+
+def _scan_summary(rc: int, smode: str, note: str):
+    conn = _conn()
+    try:
+        daily_dates = sorted({s["date"] for s in storage.list_scores(conn)})
+        return {
+            "rc": rc,
+            "mode": smode,
+            "note": note,
+            "db_path": _db_path(),
+            "daily_dates": daily_dates,
+            "weekly_weeks": sorted({weekly.week_key(d) for d in daily_dates}),
+        }
+    finally:
+        conn.close()
+
+
+def _run_scan_job(job_id: str, mode: str) -> None:
+    """后台线程执行扫描;通过 _set_job 更新进度/结果。"""
     cfg = _cfg()
     now = _now()
     token = os.environ.get("GH_TOKEN")
 
-    def _summary(rc: int, smode: str, note: str):
-        conn = _conn()
-        try:
-            daily_dates = sorted({s["date"] for s in storage.list_scores(conn)})
-            return {
-                "rc": rc,
-                "mode": smode,
-                "note": note,
-                "db_path": _db_path(),
-                "daily_dates": daily_dates,
-                "weekly_weeks": sorted({weekly.week_key(d) for d in daily_dates}),
-            }
-        finally:
-            conn.close()
+    def prog(phase, done=None, total=None, note=None):
+        payload = {"phase": phase}
+        if done is not None and total:
+            payload["progress"] = round(done / total * 100)
+        if note:
+            payload["phase"] = f"{phase}: {note}"
+        _set_job(job_id, **payload)
 
     do_real = (mode == "real") or (mode not in ("offline", "m3") and bool(token))
-    if do_real:
-        if not token:
-            raise HTTPException(status_code=400, detail="未配置 GH_TOKEN,无法真实扫描")
-        try:
-            import main as main_mod
-            rc = main_mod._run_real(cfg, now)
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"真实扫描失败: {type(e).__name__}: {e}")
-        return _summary(rc, "real", "真实 GitHub 扫描(GH_TOKEN 已配置)")
-
-    # 离线降级(明确标注,不冒充真实数据)
-    seed_data = _seed()
     try:
-        rc = offline.run_offline_m3(cfg, now, seed_data=seed_data) if mode == "m3" \
-            else offline.run_offline(cfg, now, seed_data=seed_data)
+        if do_real:
+            if not token:
+                _set_job(job_id, status="error", finished_at=_now().isoformat(),
+                         error="未配置 GH_TOKEN,无法真实扫描")
+                return
+            import main as main_mod
+            rc = main_mod._run_real(cfg, now, progress=prog)
+            _set_job(job_id, status="done", finished_at=_now().isoformat(), progress=100,
+                     phase="完成", result=_scan_summary(
+                         rc, "real", "真实 GitHub 扫描(GH_TOKEN 已配置)"))
+        else:
+            prog("离线闭环", 0, 1)
+            seed_data = _seed()
+            rc = offline.run_offline_m3(cfg, now, seed_data=seed_data) if mode == "m3" \
+                else offline.run_offline(cfg, now, seed_data=seed_data)
+            _set_job(job_id, status="done", finished_at=_now().isoformat(), progress=100,
+                     phase="完成", result=_scan_summary(
+                         rc, "offline",
+                         "离线演示数据(未配置 GH_TOKEN 或显式 offline);配置 GH_TOKEN 后跑真实扫描"))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {e}")
-    return _summary(rc, "offline", "离线演示数据(未配置 GH_TOKEN 或显式 offline);配置 GH_TOKEN 后跑真实扫描")
+        _set_job(job_id, status="error", finished_at=_now().isoformat(),
+                 error=f"{type(e).__name__}: {e}")
+
+
+@app.post("/api/scan", dependencies=[Depends(require_admin)], status_code=202)
+def scan(mode: str = "auto"):
+    """扫描入口(后台任务)。立即返回 job_id,用 GET /api/scan/{job_id} 轮询进度。
+
+    - mode="real"     强制真实 GitHub 扫描(无 GH_TOKEN 报错)
+    - mode="offline"/"m3"  强制离线演示(fixture + mock LLM)
+    - mode="auto"(默认)  有 GH_TOKEN 跑真实,否则降级离线(明确标注)
+    """
+    job_id = _new_scan_job()
+    threading.Thread(target=_run_scan_job, args=(job_id, mode), daemon=True).start()
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.get("/api/scan/{job_id}")
+def scan_status(job_id: str):
+    """查询某次扫描任务的状态/进度/结果。"""
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"无此扫描任务: {job_id}")
+    return job
 
 
 def _seed():

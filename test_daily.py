@@ -301,6 +301,16 @@ class TestDailyCli(unittest.TestCase):
             self.assertIn(text, out, text)
         self.assertTrue(os.path.exists(os.path.join(self.report_dir, f"daily-{DATE}.md")))
         self.assertTrue(os.path.exists(os.path.join(self.report_dir, f"daily-{DATE}.json")))
+        # unknown 来源拆解:Zig / Kotlin 不在 MARKET(seed 未覆盖)→ coverage_gap=2
+        conn = storage.connect(self.db)
+        try:
+            report = storage.get_daily_report(conn, DATE)
+        finally:
+            conn.close()
+        ub = report.get("unknown_breakdown") or {}
+        self.assertEqual(ub.get("coverage_gap"), 2)
+        self.assertEqual(ub.get("languages"), {"Kotlin": 1, "Zig": 1})
+        self.assertEqual(ub.get("stale_signal"), 0)
 
     def test_daily_cli_without_key_reports_unavailable(self):
         env = dict(os.environ)

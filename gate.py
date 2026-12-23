@@ -4,16 +4,26 @@ demand 由两部分组成:
   - JD 提及信号:market_signal_table 的语言级 level(rising/neutral/declining)
   - 生产采用证据:绝对 dependents / downloads ≥ 门槛(可配置,默认待校准)
 规则:
-  栈缺失 或 updated_at 过期(>30d) → unknown
+  语言不在 market(未覆盖) 或 updated_at 过期(>30d) → unknown
   demand ∈ {rising, neutral} 或 生产采用 ≥ 门槛 → pass
   demand = declining 且 无生产采用 → fail
   其余 → unknown
+
+注意:unknown 有两种来源——`stack_missing`(seed 没写这个语言,覆盖率问题,
+不等于项目质量)与 `stack_stale`(有信号但过期)。两者都降级为 unknown,
+并分别写入 gate_detail.reason,便于统计「unknown 冒头」里多少是覆盖率缺口。
 """
 from datetime import datetime, timezone
 
-from config import DEFAULT_ADOPTION_MIN_DEPENDENTS, DEFAULT_ADOPTION_MIN_DOWNLOADS
+from config import (DEFAULT_ADOPTION_MIN_DEPENDENTS, DEFAULT_ADOPTION_MIN_DOWNLOADS,
+                    DEFAULT_STALE_DAYS)
 
-STALE_DAYS = 30
+STALE_DAYS = DEFAULT_STALE_DAYS          # 默认值;可用 config.stale_days / TREND_AGENT_STALE_DAYS 覆盖
+
+
+def stale_days_of(config):
+    """从 config(对象/dict/None)取过期阈值,默认 STALE_DAYS。"""
+    return _threshold(config, "stale_days", STALE_DAYS)
 
 
 def _threshold(config, name, default):
@@ -29,25 +39,47 @@ def _threshold(config, name, default):
         return default
 
 
-def effective_demand(lang, market, now=None):
-    """语言级市场信号 → 有效 demand;栈缺失 / 信号过期(>30d)一律 unknown。"""
+def _lookup_signal(lang, market):
+    """按语言查市场信号:精确匹配优先,其次大小写/首尾空白不敏感(容忍 'rust'/'Rust' 漂移)。"""
+    if not isinstance(market, dict) or not lang:
+        return None
+    sig = market.get(lang)
+    if sig is not None:
+        return sig
+    key = str(lang).strip().lower()
+    for k, v in market.items():
+        if isinstance(k, str) and k.strip().lower() == key:
+            return v
+    return None
+
+
+def demand_state(lang, market, now=None, stale_days=STALE_DAYS):
+    """语言级市场信号状态:返回 `missing`(seed 无此语言)/`stale`(信号过期或不可用)/ level 本身。"""
     now = now or datetime.now(timezone.utc)
-    sig = market.get(lang or "")
+    sig = _lookup_signal(lang, market)
     if not isinstance(sig, dict):
-        return "unknown"
+        return "missing"
     lv = sig.get("level", "unknown")
     updated = sig.get("updated_at") or ""
     if not updated:
-        return "unknown"
+        return "stale"
     try:
         upd = datetime.fromisoformat(str(updated).replace("Z", "+00:00"))
     except ValueError:
-        return "unknown"
+        return "stale"
     if upd.tzinfo is None:
         upd = upd.replace(tzinfo=timezone.utc)
-    if (now - upd).days > STALE_DAYS:
-        return "unknown"
+    if (now - upd).days > stale_days:
+        return "stale"
     return lv
+
+
+def effective_demand(lang, market, now=None, stale_days=STALE_DAYS):
+    """语言级市场信号 → 有效 demand;栈缺失 / 信号过期(>stale_days)一律 unknown。"""
+    state = demand_state(lang, market, now, stale_days)
+    if state in ("missing", "stale"):
+        return "unknown"
+    return state
 
 
 def _row_value(row, tier2, key):
@@ -85,10 +117,13 @@ def adoption_evidence(row, config=None):
 
 def gate_detail(row, market, now=None, config=None):
     """返回 {route, demand, adopted, adoption, reason}。forks 不参与任何分支。"""
-    lv = effective_demand(row.get("lang"), market, now)
+    state = demand_state(row.get("lang"), market, now, stale_days_of(config))
+    lv = "unknown" if state in ("missing", "stale") else state
     ev = adoption_evidence(row, config)
-    if lv == "unknown":
-        route, reason = "unknown", "stack_missing_or_stale"
+    if state == "missing":
+        route, reason = "unknown", "stack_missing"
+    elif state == "stale":
+        route, reason = "unknown", "stack_stale"
     elif lv in ("rising", "neutral"):
         route, reason = "pass", f"demand_{lv}"
     elif lv == "declining":

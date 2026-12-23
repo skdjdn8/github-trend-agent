@@ -88,9 +88,9 @@ python main.py --review --config llm_providers.json --db data/trend_agent.db --d
 
 ## LLM 两级评判(⑤)
 
-- 模块:`llm.py`。只对 **gate=pass** 的项目执行;`unknown` 是新面孔主角、不做就业价值重判;`fail` 进探索池。
+- 模块:`llm.py`。只对 **gate=pass** 的项目执行;`unknown` 是新面孔主角、不做需求信号重判;`fail` 进探索池。
 - 两级流程:**便宜模型 verdict → 强模型 rubric**。
-  - 便宜模型只判断「是否值得进入强模型 rubric」,不评估就业价值、不输出分数。
+  - 便宜模型只判断「是否值得进入强模型 rubric」,不评估就业前景、不输出分数。
   - `strong_yes` / `weak_yes` → 进入强模型;`no` → 跳过强模型(记录 `skipped_cheap_no`)。
   - 便宜模型调用/校验失败 → 保守直通强模型并记录 `cheap_status=validation|provider`。
 - 强模型 prompt 使用架构文档附录 A 完整 rubric,填 `full_name`、gate 结果、市场信号、
@@ -399,6 +399,12 @@ gate 的 demand 来自 `market_signal_table`(语言级 rising/neutral/declining)
   python main.py --show-market   # 查看当前信号表
   ```
   > `updated_at` 必须落在近 30 天内,否则 gate 会判该栈 `unknown`(信号过期)。
+
+  > ⚠️ **seed 覆盖率 ≠ 项目质量**:语言不在 seed 里的项目(Zig、Elixir… 默认不在 7 栈中)同样会落
+  > `unknown`。也就是说「unknown 冒头」里有一部分是**覆盖率缺口**,不等于「真新」。
+  > daily 输出与报告 JSON 会用 `unknown_breakdown` 区分两种来源:
+  > `coverage_gap`(语言不在 seed)+ `languages`(未知语言分布)与 `stale_signal`(信号过期);
+  > 看 unknown 时先看这个拆解,再决定是否用 `--set-signal` 扩 seed,别把未覆盖当「新」。
 
 - **长期(自动化)**:接真实招聘数据源。`anchors.py` 已预留 `AnchorSource` 接口(`enabled`/`fetch`),拿到招聘 API key 后写一个 adapter 即可。目前**无免费/稳定/合规的公开 JD 提及 API**(尤其对中国就业市场),这是 gate 的上限所在,不在此伪造。
 

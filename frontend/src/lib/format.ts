@@ -7,10 +7,11 @@ export function gateBadge(gate: GateResult | null | undefined): 'unknown' | 'pas
   return 'unknown'
 }
 
-/** gate 三态 → 给人看的中文标签（产品语言，非内部字段名）。 */
+/** gate 三态 → 给人看的中文标签（产品语言，非内部字段名）。
+ *  gate 只衡量「语言方向需求信号 + 采用证据」，不是就业价值本身。 */
 export function gateLabel(gate: GateResult | null | undefined): string {
-  if (gate === 'pass') return '有前景'
-  if (gate === 'fail') return '衰落'
+  if (gate === 'pass') return '有需求'
+  if (gate === 'fail') return '需求走低'
   return '待确认'
 }
 
@@ -32,7 +33,7 @@ export function verdictLabel(v: Verdict | null | undefined): string {
   return '-'
 }
 
-/** 把 gate 结论 + 语言需求信号 → 一句「为什么是这个前景」的解释。 */
+/** 把 gate 结论 + 语言需求信号 → 一句「为什么这么判」的解释。 */
 export function prospectReason(
   lang: string | null,
   gate: GateResult | null | undefined,
@@ -42,16 +43,16 @@ export function prospectReason(
   const level = lang ? signals[lang]?.level : undefined
 
   if (gate === 'pass') {
-    if (level === 'rising') return `「${langName}」需求上升，就业前景好`
-    if (level === 'neutral') return `「${langName}」需求平稳，有就业前景`
+    if (level === 'rising') return `「${langName}」需求上升`
+    if (level === 'neutral') return `「${langName}」需求平稳`
     if (level === 'declining') return `「${langName}」需求下降，但有真实采用`
-    return '有就业前景'
+    return '有需求信号'
   }
   if (gate === 'fail') {
     if (level === 'declining') return `「${langName}」需求下降，且未被采用`
-    return `「${langName}」就业前景弱`
+    return `「${langName}」需求走低`
   }
-  return `「${langName}」暂无就业需求数据`
+  return `「${langName}」暂无需求数据`
 }
 
 /** trend_score 数字 → 3 位小数文本；非数字返回 '-'。 */

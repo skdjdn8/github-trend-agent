@@ -17,7 +17,7 @@ pulse>0.5 → ×0.7; pulse>0.7 → ×0.5
 - community 子项缺失:对应分位/归一化贡献按 0.0(保守);响应时长归一化=min(hours/168,1)。
 - pulse 缺失(冷启动/无3d或30d快照)不施加惩罚(×1.0)。
 """
-from datetime import datetime
+from datetime import datetime, timezone
 
 from buckets import age_bucket, lang_bucket
 from metrics import compute_growth_rate, compute_velocity_metrics
@@ -83,8 +83,24 @@ def _prev_adoption_value(history, field):
     return None
 
 
+def _parse_created(value):
+    """解析 created_at;缺失/非法返回 None(跳过该行,不让一条坏数据终止整轮评分)。"""
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
 def trend_score(repos, now, history_by_name=None, weights=None):
-    """计算 v5 trend_score。返回与输入等长的 rows(顺序不变)。
+    """计算 v5 trend_score。返回可计算的行(顺序不变;缺/坏 created_at 的行被跳过)。
 
     输入 repo 为 Tier1 同构 dict,可选附带:
       - history: storage.load_repo_history() 的结果(或 history_by_name[full_name])
@@ -101,7 +117,9 @@ def trend_score(repos, now, history_by_name=None, weights=None):
                     "community": w_community}
     rows = []
     for r in repos:
-        created = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00"))
+        created = _parse_created(r.get("created_at"))
+        if created is None:
+            continue      # 没有合法创建时间就无法算龄/分桶:跳过而非崩溃
         age_d = max((now - created).days, 1)
         stars = int(r.get("stargazers_count") or 0)
         forks = int(r.get("forks_count") or 0)

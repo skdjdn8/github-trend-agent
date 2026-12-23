@@ -19,7 +19,9 @@ TIER2_FIELDS = [
 ]
 # 供 LLM 缓存 key 使用的元数据(缺失为 None,不参与 missing 展示口径之外的伪造)
 CACHE_META_FIELDS = ["readme_sha", "latest_commit_sha"]
-# 每个 repo 的 GitHub REST 调用数(contributors/commits/issues/releases/readme)
+# 每个 repo 的基础 GitHub REST 调用数(contributors/commits/issues/releases/readme)。
+# 注意:contributors/commits/issues 会按需翻页(每页 100),所以真实调用数可能 >5;
+# deep_dive_many 的预算按这个基础值做粗略估计,精确限流保护由 gh_rate_limit 预检兜底。
 GITHUB_CALLS_PER_REPO = 5
 
 
@@ -44,30 +46,57 @@ def _call(url, token, fetch):
         return None, str(e)
 
 
+def _paginate(url, token, fetch, max_pages=5):
+    """按 page=N 翻页聚合列表项;某页返回 <100 或空即停。
+
+    返回 (items, err, truncated):err 非空表示中途失败,truncated=True 表示
+    跑满 max_pages 仍可能被截断(不再静默把大仓库钉在 100 封顶)。
+    """
+    items = []
+    truncated = False
+    err = None
+    for page in range(1, max_pages + 1):
+        sep = "&" if "?" in url else "?"
+        data, e = _call(f"{url}{sep}page={page}", token, fetch)
+        if e:
+            err = e
+            break
+        if not isinstance(data, list):
+            err = "unexpected paginated payload"
+            break
+        items.extend(data)
+        if len(data) < 100:
+            break
+    else:
+        truncated = True      # 每页都恰好 100,大概率仍有更多
+    return items, err, truncated
+
+
 def fetch_contributors(full_name, token, fetch=None):
     fetch = fetch or github_api.gh_get
     url = f"{API}/repos/{full_name}/contributors?per_page=100&anon=0"
-    data, err = _call(url, token, fetch)
+    items, err, truncated = _paginate(url, token, fetch)
     if err:
+        if items:
+            return _ok(len(items), truncated=True, pagination_error=err)
         return _missing(err)
-    if not isinstance(data, list):
-        return _missing("unexpected contributors payload")
-    return _ok(len(data))
+    return _ok(len(items), truncated=truncated)
 
 
 def fetch_commits(full_name, token, now, fetch=None, days=30):
     fetch = fetch or github_api.gh_get
     since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     url = f"{API}/repos/{full_name}/commits?per_page=100&since={urllib.parse.quote(since)}"
-    data, err = _call(url, token, fetch)
-    if err:
-        return _missing(err)
-    if not isinstance(data, list):
-        return _missing("unexpected commits payload")
+    items, err, truncated = _paginate(url, token, fetch)
     latest_sha = None
-    if data and isinstance(data[0], dict):
-        latest_sha = data[0].get("sha")
-    return _ok(len(data), latest_commit_sha=latest_sha)
+    if items and isinstance(items[0], dict):
+        latest_sha = items[0].get("sha")
+    if err:
+        if items:
+            return _ok(len(items), latest_commit_sha=latest_sha,
+                       truncated=True, pagination_error=err)
+        return _missing(err)
+    return _ok(len(items), latest_commit_sha=latest_sha, truncated=truncated)
 
 
 def _parse_iso(value):
@@ -119,13 +148,15 @@ def parse_issues(items):
 def fetch_issues(full_name, token, fetch=None):
     fetch = fetch or github_api.gh_get
     url = f"{API}/repos/{full_name}/issues?state=all&per_page=100"
-    data, err = _call(url, token, fetch)
+    items, err, truncated = _paginate(url, token, fetch)
     if err:
+        if items:
+            parsed = parse_issues(items)
+            return {"status": "ok", "error": None, "truncated": True,
+                    "pagination_error": err, **parsed}
         return _missing(err)
-    if not isinstance(data, list):
-        return _missing("unexpected issues payload")
-    parsed = parse_issues(data)
-    return {"status": "ok", "error": None, **parsed}
+    parsed = parse_issues(items)
+    return {"status": "ok", "error": None, "truncated": truncated, **parsed}
 
 
 def fetch_releases(full_name, token, fetch=None):
@@ -210,12 +241,21 @@ def deep_dive_repo(full_name, token, now, fetch=None, dependents_adapter=None):
     out["missing"] = [f for f in TIER2_FIELDS if out.get(f) is None]
     out["missing_cache_meta"] = [f for f in CACHE_META_FIELDS if out.get(f) is None]
     out["errors"] = errors
+    # 翻页到上限仍被截断的字段(大仓库不再静默钉在 100 封顶)
+    out["truncated_fields"] = [
+        name for name, res in [("contributors", contributors), ("commits", commits),
+                               ("issues", issues)]
+        if isinstance(res, dict) and res.get("truncated")
+    ]
     return out
 
 
 def deep_dive_many(full_names, token, now, limit=30, fetch=None, dependents_adapter=None,
-                   budget_calls=0, log=print):
-    """对前 limit 个 repo 做 Tier2;budget_calls>0 时按每次 5 个 GitHub 调用控制预算。"""
+                   budget_calls=0, log=print, progress=None):
+    """对前 limit 个 repo 做 Tier2;budget_calls>0 时按每次 5 个 GitHub 调用控制预算。
+
+    progress(done, total) 可选,每处理完一个 repo 回调一次,用于上报进度。
+    """
     fetch = fetch or github_api.gh_get
     adapter = dependents_adapter or adapters.get_dependents_adapter()
     names = list(full_names)[:max(int(limit), 0)]
@@ -227,4 +267,6 @@ def deep_dive_many(full_names, token, now, limit=30, fetch=None, dependents_adap
             break
         out[name] = deep_dive_repo(name, token, now, fetch=fetch, dependents_adapter=adapter)
         used += GITHUB_CALLS_PER_REPO
+        if progress:
+            progress(i + 1, len(names))
     return out

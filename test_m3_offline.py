@@ -108,7 +108,7 @@ class TestOfflineM3(unittest.TestCase):
                              {"promote": 3, "eliminate": 1})
             pvs = {r["prompt_version"] for r in conn.execute(
                 "SELECT DISTINCT prompt_version FROM llm_cache")}
-            self.assertIn("v5-rubric-1", pvs)
+            self.assertIn("v5-rubric-2", pvs)
             self.assertTrue(any("+cal." in (p or "") for p in pvs))
             self.assertEqual(count("daily_reports"), 2)
             self.assertEqual(count("weekly_reports"), 1)

@@ -5,6 +5,7 @@
 import io
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 
@@ -34,9 +35,20 @@ class WebAPICase(unittest.TestCase):
         os.environ.pop("ADMIN_API_KEY", None)
         self._tmp.cleanup()
 
-    def _scan(self, mode="offline"):
+    def _scan(self, mode="offline", timeout=30):
+        """扫描现在是后台任务:POST 拿 job_id,轮询到 done/error 返回 job。"""
         with redirect_stdout(io.StringIO()):  # run_offline 会打印大量过程日志
-            return self.client.post(f"/api/scan?mode={mode}", headers={"X-Admin-Key": "test-key"})
+            r = self.client.post(f"/api/scan?mode={mode}", headers={"X-Admin-Key": "test-key"})
+            self.assertEqual(r.status_code, 202)
+            job_id = r.json()["job_id"]
+            deadline = time.time() + timeout
+            job = None
+            while time.time() < deadline:
+                job = self.client.get(f"/api/scan/{job_id}").json()
+                if job["status"] in ("done", "error"):
+                    return job
+                time.sleep(0.05)
+        return job or {"status": "timeout"}
 
     def test_healthz(self):
         r = self.client.get("/healthz")
@@ -52,9 +64,9 @@ class WebAPICase(unittest.TestCase):
         self.assertEqual(body["total_repos"], 0)
 
     def test_scan_seeds_data_then_daily_weekly_and_pagination(self):
-        r = self._scan()
-        self.assertEqual(r.status_code, 200)
-        self.assertGreaterEqual(len(r.json()["daily_dates"]), 1)
+        job = self._scan()
+        self.assertEqual(job["status"], "done")
+        self.assertGreaterEqual(len(job["result"]["daily_dates"]), 1)
 
         ov = self.client.get("/api/overview").json()
         self.assertGreater(ov["total_repos"], 0)
@@ -95,21 +107,62 @@ class WebAPICase(unittest.TestCase):
         r = self.client.post("/api/scan?mode=offline", headers={"X-Admin-Key": "wrong"})
         self.assertEqual(r.status_code, 401)
 
-    def test_scan_real_without_token_returns_400(self):
+    def test_write_disabled_when_admin_key_missing(self):
+        # 未配置 ADMIN_API_KEY → 写操作 503(失败关闭),不是放行
+        saved = os.environ.pop("ADMIN_API_KEY", None)
+        try:
+            r = self.client.post("/api/scan?mode=offline")
+            self.assertEqual(r.status_code, 503)
+            self.assertIn("ADMIN_API_KEY", r.json()["detail"])
+            r = self.client.post("/api/feedback", json={"full_name": "a/b", "signal": "up"})
+            self.assertEqual(r.status_code, 503)
+            # 健康检查如实报告未配置鉴权
+            self.assertFalse(self.client.get("/healthz").json()["auth_configured"])
+        finally:
+            if saved is not None:
+                os.environ["ADMIN_API_KEY"] = saved
+
+    def test_placeholder_admin_key_is_rejected(self):
+        # 忘了改 .env.example 的占位值 → 视为未配置,503
+        os.environ["ADMIN_API_KEY"] = app_module.ADMIN_KEY_PLACEHOLDER
+        try:
+            r = self.client.post("/api/scan?mode=offline",
+                                 headers={"X-Admin-Key": app_module.ADMIN_KEY_PLACEHOLDER})
+            self.assertEqual(r.status_code, 503)
+            self.assertIn("占位", r.json()["detail"])
+        finally:
+            os.environ["ADMIN_API_KEY"] = "test-key"
+
+    def test_non_ascii_admin_key_returns_401_not_500(self):
+        # compare_digest 对非 ASCII 字符串会抛 TypeError(→500);必须返回 401
+        r = self.client.post("/api/scan?mode=offline", headers={b"X-Admin-Key": b"\xe9"})
+        self.assertEqual(r.status_code, 401)
+
+    def test_healthz_reports_auth_configured(self):
+        self.assertTrue(self.client.get("/healthz").json()["auth_configured"])
+
+    def test_logs_require_admin_key(self):
+        # 日志接口会泄漏内部路径/状态,需管理密钥
+        self.assertEqual(self.client.get("/api/logs").status_code, 401)
+        r = self.client.get("/api/logs", headers={"X-Admin-Key": "test-key"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("lines", r.json())
+
+    def test_scan_real_without_token_reports_error(self):
         token = os.environ.pop("GH_TOKEN", None)
         try:
-            r = self.client.post("/api/scan?mode=real", headers={"X-Admin-Key": "test-key"})
-            self.assertEqual(r.status_code, 400)
-            self.assertIn("GH_TOKEN", r.json()["detail"])
+            job = self._scan("real")
+            self.assertEqual(job["status"], "error")
+            self.assertIn("GH_TOKEN", job["error"])
         finally:
             if token is not None:
                 os.environ["GH_TOKEN"] = token
 
     def test_scan_offline_mode_stays_offline(self):
         # 显式 mode=offline 时,即使环境有 GH_TOKEN 也走离线(不误触发真实网络)
-        r = self._scan("offline")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["mode"], "offline")
+        job = self._scan("offline")
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(job["result"]["mode"], "offline")
 
     def test_flywheel_and_profile(self):
         self._scan()

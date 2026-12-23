@@ -293,8 +293,7 @@ def _date_str(d):
 # ---------------- repos ----------------
 _REPO_COLUMNS = [
     "full_name", "github_id", "lang", "lang_bucket", "age_bucket", "created_at",
-    "description", "stars", "forks", "trend_score", "gate_result", "stock_tier",
-    "content_hash",
+    "description", "stars", "forks", "trend_score", "gate_result",
 ]
 
 

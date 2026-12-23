@@ -1,5 +1,7 @@
 """外部数据源适配器测试:GitHub dependents 抓取解析与优先级。"""
+import os
 import unittest
+from unittest import mock
 
 import adapters
 
@@ -39,6 +41,17 @@ class AdaptersCase(unittest.TestCase):
         res = adapter.fetch("owner/repo")
         self.assertFalse(res["available"])
         self.assertIsNone(res["dependents"])
+
+    def test_explicit_none_token_ignores_ambient_env(self):
+        # 环境里有 GH_TOKEN 时,显式 token=None 仍应表示「无 token」,不发起真实请求
+        calls = []
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "ambient"}, clear=False):
+            adapter = adapters.GitHubDependentsAdapter(
+                token=None, html_fn=lambda url, token: calls.append(url))
+            res = adapter.fetch("owner/repo")
+        self.assertFalse(adapter.configured())
+        self.assertFalse(res["available"])
+        self.assertEqual(calls, [])
 
     def test_github_adapter_unparseable_returns_missing(self):
         adapter = adapters.GitHubDependentsAdapter(token="t", html_fn=lambda url, token: "<html>nope</html>")

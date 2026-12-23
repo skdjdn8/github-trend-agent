@@ -91,6 +91,45 @@ class TestTier2Fetchers(unittest.TestCase):
         self.assertEqual(empty_rel["release_count"], 0)
         self.assertEqual(empty_rel["downloads"], 0)
 
+    def test_pagination_follows_full_pages(self):
+        # 第一页满 100 → 翻页;第二页不满 → 汇总 100+30=130,不截断
+        calls = []
+        def fetch(url, token):
+            calls.append(url)
+            if "page=2" in url:
+                return [{"login": f"p2-{i}"} for i in range(30)]
+            return [{"login": f"p1-{i}"} for i in range(100)]
+        res = tier2.fetch_contributors("a/r", None, fetch)
+        self.assertEqual(res["value"], 130)
+        self.assertFalse(res["truncated"])
+        self.assertEqual(len(calls), 2)
+
+    def test_pagination_marks_truncated_at_cap(self):
+        # 每页都满 100(max_pages=5)→ 计数 500 且标记 truncated
+        def fetch(url, token):
+            return [{"login": f"u{i}"} for i in range(100)]
+        res = tier2.fetch_contributors("a/r", None, fetch)
+        self.assertEqual(res["value"], 500)
+        self.assertTrue(res["truncated"])
+
+    def test_deep_dive_repo_surfaces_truncated_fields(self):
+        def fetch(url, token):
+            # contributors 翻页到上限截断,issues 正常
+            if "/contributors" in url:
+                return [{"login": f"u{i}"} for i in range(100)]
+            if "/commits" in url:
+                return []
+            if "/issues" in url:
+                return []
+            if "/releases" in url:
+                return []
+            if "/readme" in url:
+                return {"encoding": "base64", "content": base64.b64encode(b"x").decode()}
+        d = tier2.deep_dive_repo("a/r", None, NOW, fetch=fetch,
+                                 dependents_adapter=adapters.NullDependentsAdapter())
+        self.assertIn("contributors", d["truncated_fields"])
+        self.assertNotIn("issues", d["truncated_fields"])
+
     def test_deep_dive_missing_is_none_not_zero(self):
         fetch = make_fetch({}, {
             "/contributors": github_api.GhError("403", status=403),

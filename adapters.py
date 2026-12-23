@@ -91,6 +91,9 @@ def _parse_github_dependents(html):
     return None
 
 
+_UNSET = object()
+
+
 class GitHubDependentsAdapter(DependentsAdapter):
     """GitHub dependents 页抓取(approximate;有 GH_TOKEN 时启用)。
 
@@ -100,9 +103,11 @@ class GitHubDependentsAdapter(DependentsAdapter):
 
     name = "github_html"
 
-    def __init__(self, token=None, html_fn=None, env=None):
+    def __init__(self, token=_UNSET, html_fn=None, env=None):
         env = os.environ if env is None else env
-        self._token = token if token is not None else env.get(ENV_GH_TOKEN)
+        # 显式传 token=None 表示「明确不要 token」;只有不传(哨兵)才回退读 env,
+        # 否则无法在已设置 GH_TOKEN 的环境里构造「无 token」适配器(测试会偷偷联网)。
+        self._token = env.get(ENV_GH_TOKEN) if token is _UNSET else token
         self._html_fn = html_fn or _fetch_dependents_html
 
     def configured(self):

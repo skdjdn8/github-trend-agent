@@ -39,6 +39,25 @@ class TestConfig(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config.load_config(p, env={})
 
+    def test_bool_config_not_silently_inverted(self):
+        # 字符串 "false" 必须解析为 False,不能像 bool("false")==True 那样被静默反转
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "cfg.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"skip_tier2": "false"}, f)
+            cfg = config.load_config(p, env={})
+            self.assertFalse(cfg.skip_tier2)
+        # 真布尔与 "true" 字符串都接受;垃圾值报错
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "cfg.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"offline": "true"}, f)
+            self.assertTrue(config.load_config(p, env={}).offline)
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"skip_tier2": "not-a-bool"}, f)
+            with self.assertRaises(ValueError):
+                config.load_config(p, env={})
+
 
 class TestDbCli(unittest.TestCase):
     def setUp(self):

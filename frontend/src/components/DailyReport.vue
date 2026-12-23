@@ -21,7 +21,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
     </div>
     <div class="columns">
       <div class="column">
-        <h3>🔥 新热点 <span class="muted">就业前景待确认</span></h3>
+        <h3>🔥 新热点 <span class="muted">需求待确认</span></h3>
         <div class="project-list">
           <div v-for="r in daily.columns.new_faces" :key="r.full_name" class="project">
             <div class="project-head">
@@ -36,7 +36,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
       </div>
 
       <div class="column">
-        <h3>✅ 值得关注 <span class="muted">有就业前景</span></h3>
+        <h3>✅ 值得关注 <span class="muted">需求上升/平稳</span></h3>
         <div class="project-list">
           <div v-for="r in daily.columns.familiar" :key="r.full_name" class="project">
             <div class="project-head">
@@ -61,7 +61,7 @@ function feedback(fullName: string, signal: FeedbackSignal): void {
       </div>
 
       <div class="column">
-        <h3>⏳ 观察中 <span class="muted">技术栈在衰落</span></h3>
+        <h3>⏳ 观察中 <span class="muted">需求走低</span></h3>
         <div class="project-list">
           <div v-for="r in daily.columns.explore" :key="r.full_name" class="project">
             <div class="project-head">

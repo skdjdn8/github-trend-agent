@@ -61,11 +61,39 @@ class TestGateAdoption(unittest.TestCase):
         stale = {"PHP": {"level": "declining", "updated_at": "2026-11-01"}}     # 50d
         row = {"lang": "PHP", "tier2": {"dependents": 999}}
         self.assertEqual(gate.gate(row, stale, NOW, self.cfg), "unknown")
-        self.assertEqual(gate.gate_detail(row, stale, NOW, self.cfg)["reason"], "stack_missing_or_stale")
+        self.assertEqual(gate.gate_detail(row, stale, NOW, self.cfg)["reason"], "stack_stale")
         # 恰好 30d 未过期
         fresh = {"PHP": {"level": "declining", "updated_at": "2026-11-21"}}
         self.assertEqual(gate.gate({"lang": "PHP"}, fresh, NOW, self.cfg), "fail")
         self.assertEqual(gate.gate({"lang": "PHP", "dependents": 10}, fresh, NOW, self.cfg), "pass")
+
+    def test_unknown_reason_distinguishes_missing_from_stale(self):
+        # 未覆盖语言(seed 没写)→ stack_missing;有信号但过期 → stack_stale
+        missing = gate.gate_detail({"lang": "Zig"}, self.market, NOW, self.cfg)
+        self.assertEqual(missing["route"], "unknown")
+        self.assertEqual(missing["reason"], "stack_missing")
+        stale = {"Rust": {"level": "rising", "updated_at": "2026-11-01"}}
+        self.assertEqual(gate.gate_detail({"lang": "Rust"}, stale, NOW, self.cfg)["reason"],
+                         "stack_stale")
+        self.assertEqual(gate.demand_state("Zig", self.market, NOW), "missing")
+        self.assertEqual(gate.demand_state("Rust", stale, NOW), "stale")
+        self.assertEqual(gate.demand_state("Rust", self.market, NOW), "rising")
+
+    def test_lang_lookup_is_case_insensitive(self):
+        # 容忍 "rust" / "Rust" / 前后空白的大小写漂移,不让有数据的栈静默落 unknown
+        self.assertEqual(gate.gate({"lang": "rust"}, self.market, NOW, self.cfg), "pass")
+        self.assertEqual(gate.gate({"lang": " TypeScript "}, self.market, NOW, self.cfg), "pass")
+        self.assertEqual(gate.gate({"lang": "php"}, self.market, NOW, self.cfg), "fail")
+        self.assertEqual(gate.gate_detail({"lang": "RUST"}, self.market, NOW, self.cfg)["reason"],
+                         "demand_rising")
+
+    def test_stale_days_configurable(self):
+        # 50d 前:默认阈值 30d → stale/unknown;阈值放到 60d → 按原 level 路由
+        stale50 = {"PHP": {"level": "declining", "updated_at": "2026-11-01"}}
+        row = {"lang": "PHP"}
+        self.assertEqual(gate.gate(row, stale50, NOW, self.cfg), "unknown")
+        self.assertEqual(gate.gate(row, stale50, NOW, config.AgentConfig(stale_days=60)), "fail")
+        self.assertEqual(config.load_config(env={"TREND_AGENT_STALE_DAYS": "60"}).stale_days, 60)
 
     def test_forks_never_affect_route(self):
         cases = [

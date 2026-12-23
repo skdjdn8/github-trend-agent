@@ -1,7 +1,7 @@
 """daily 输出(v5 形态):新面孔(unknown 主角) + 熟悉项(pass 配角) + 探索(探索池) + 关注池变化。
 
 - 只消费 DB 中已有的 scores / repos.gate_result / LLM 结果;不把 forks/stars 作为 gate 输入。
-- LLM 两级评判只作用于 gate=pass(见 llm.py);unknown 不做就业价值重判;fail 进探索池。
+- LLM 两级评判只作用于 gate=pass(见 llm.py);unknown 不做需求信号重判;fail 进探索池。
 - 配额可配置:cfg.daily_new_faces(默认 5)/ daily_familiar(默认 3)/ daily_explore(默认 2);
   候选不足时取现有并在报告/输出中标注 shortfall。
 - 同日重复运行幂等:已存在 daily_reports 直接复用,不重复选择/写 picks/抽取探索池。
@@ -256,7 +256,7 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     new_entries, fam_entries, picks = [], [], []
     for r in new_selected:
         entry = _base_entry(r)
-        entry["reason"] = f"新面孔(unknown): gate 无就业数据,仅趋势信号; trend_score=" \
+        entry["reason"] = f"新面孔(unknown): gate 无需求数据,仅趋势信号; trend_score=" \
                           f"{r.get('trend_score'):.3f}" if isinstance(r.get("trend_score"), (int, float)) else \
                           "新面孔(unknown): 仅趋势信号"
         entry["verdict"] = "unknown"
@@ -328,6 +328,27 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
         "boost_explore": [{"full_name": x["full_name"], "profile_boost": x.get("profile_boost")}
                           for x in explore_selected],
     }
+    # unknown 来源拆解:区分「语言不在市场信号 seed(覆盖率缺口)」与「信号过期」
+    from gate import demand_state
+    breakdown_langs = {}
+    missing_n = stale_n = 0
+    now_utc = datetime.now(timezone.utc)
+    for r in unknown_rows:
+        st = demand_state(r.get("lang"), market, now_utc)
+        if st == "missing":
+            missing_n += 1
+            key = r.get("lang") or "-"
+            breakdown_langs[key] = breakdown_langs.get(key, 0) + 1
+        elif st == "stale":
+            stale_n += 1
+    unknown_breakdown = {
+        "languages": dict(sorted(breakdown_langs.items(),
+                                 key=lambda kv: (-kv[1], str(kv[0])))),
+        "coverage_gap": missing_n,
+        "stale_signal": stale_n,
+        "note": "coverage_gap=语言不在市场信号 seed(覆盖率问题,≠ 项目质量); "
+                "stale_signal=信号过期(>30d)",
+    }
     report = {
         "date": date,
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
@@ -359,6 +380,7 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
             "selected": {"new_faces": len(new_entries), "familiar": len(fam_entries),
                          "explore": len(explore_selected)},
         },
+        "unknown_breakdown": unknown_breakdown,
         "llm": llm_info,
         "picks": picks,
     }
@@ -391,6 +413,13 @@ def render_daily_markdown(report):
     stats = report.get("stats") or {}
     lines.append(f"- 统计: unknown={stats.get('unknown')} pass={stats.get('pass')} "
                  f"fail={stats.get('fail')}")
+    ub = report.get("unknown_breakdown") or {}
+    if ub.get("coverage_gap") or ub.get("stale_signal"):
+        lang_txt = ", ".join(f"{k}×{v}" for k, v in (ub.get("languages") or {}).items())
+        lines.append(f"- unknown 来源: 未覆盖语言={ub.get('coverage_gap', 0)}"
+                     + (f"（{lang_txt}）" if lang_txt else "")
+                     + f" · 信号过期={ub.get('stale_signal', 0)}"
+                     + " —— 未覆盖语言=seed 没有该语言(覆盖率缺口,≠ 项目质量)")
     if report.get("replayed"):
         lines.append("- 幂等复用: 同日已有报告,未重复选择/写入")
     cols = report.get("columns") or {}
@@ -491,6 +520,12 @@ def print_daily_report(report):
     print(f"统计: unknown={stats.get('unknown')} pass={stats.get('pass')} fail={stats.get('fail')}")
     if stats.get("unknown"):
         print("结论: unknown 冒头 ✓")
+    ub = report.get("unknown_breakdown") or {}
+    if ub.get("coverage_gap"):
+        lang_txt = ", ".join(f"{k}×{v}" for k, v in (ub.get("languages") or {}).items())
+        print(f"注: unknown 中 {ub['coverage_gap']} 条语言不在市场信号 seed(覆盖率缺口,≠ 项目质量): {lang_txt}")
+    if ub.get("stale_signal"):
+        print(f"注: unknown 中 {ub['stale_signal']} 条信号已过期(>30d)")
     if report.get("llm_status") == "unavailable":
         print("注: LLM 未配置(llm_status=unavailable),未伪造 verdict/分数")
     if report.get("replayed"):

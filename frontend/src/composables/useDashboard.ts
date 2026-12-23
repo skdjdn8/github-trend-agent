@@ -7,6 +7,7 @@ import type {
   MarketSignal,
   Overview,
   Profile,
+  ScanJob,
   WeeklyReport,
 } from '../types'
 
@@ -30,6 +31,7 @@ export function useDashboard() {
   const error = ref<DashboardError | null>(null)
   const scanMode = ref('')
   const scanNote = ref('')
+  const scanProgress = ref('')
   const adminKey = ref(localStorage.getItem(ADMIN_KEY_STORAGE) || '')
 
   function setAdminKey(key: string): void {
@@ -37,8 +39,28 @@ export function useDashboard() {
     localStorage.setItem(ADMIN_KEY_STORAGE, adminKey.value)
   }
 
+  function clearAdminKey(): void {
+    adminKey.value = ''
+    localStorage.removeItem(ADMIN_KEY_STORAGE)
+  }
+
   function adminHeaders(): Record<string, string> {
     return adminKey.value ? { 'X-Admin-Key': adminKey.value } : {}
+  }
+
+  /**
+   * 写操作（扫描/反馈）前先确认本地已填密钥：没填就直接给出可读提示，
+   * 不再发一个注定被后端 401/503 拒绝的请求。
+   */
+  function requireLocalKey(context: string): boolean {
+    if (adminKey.value) return true
+    error.value = {
+      kind: 'http',
+      status: 401,
+      message: '请先点顶部「🔑 设置密钥」，填入管理密钥（.env 里的 ADMIN_API_KEY）再操作',
+      context,
+    } satisfies DashboardError
+    return false
   }
 
   async function load(): Promise<void> {
@@ -72,26 +94,45 @@ export function useDashboard() {
   }
 
   async function scan(): Promise<void> {
+    if (!requireLocalKey('/api/scan')) return
     scanning.value = true
     error.value = null
+    scanProgress.value = '排队中'
     try {
-      await fetchJSON<{ mode?: string; note?: string }>('/api/scan?mode=auto', {
+      const { job_id } = await fetchJSON<{ job_id: string }>('/api/scan?mode=auto', {
         method: 'POST',
         headers: adminHeaders(),
-      }).then((r) => {
-        // 记录本次扫描是真实还是离线演示,用于前端提示
-        scanMode.value = r.mode ?? 'auto'
-        scanNote.value = r.note ?? ''
       })
+      // 轮询后台任务,直到 done/error;扫描(真实 + LLM)可能耗时几分钟
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 800))
+        const job = await fetchJSON<ScanJob>(`/api/scan/${job_id}`)
+        scanProgress.value = job.phase || '运行中'
+        if (job.status === 'done') {
+          scanMode.value = job.result?.mode ?? 'auto'
+          scanNote.value = job.result?.note ?? ''
+          break
+        }
+        if (job.status === 'error') {
+          throw {
+            kind: 'http',
+            status: 500,
+            message: job.error || '扫描失败',
+            context: '/api/scan',
+          } satisfies DashboardError
+        }
+      }
       await load()
     } catch (e) {
       error.value = e as DashboardError
     } finally {
       scanning.value = false
+      scanProgress.value = ''
     }
   }
 
   async function sendFeedback(fullName: string, signal: FeedbackSignal): Promise<void> {
+    if (!requireLocalKey('/api/feedback')) return
     error.value = null
     try {
       await fetchJSON<unknown>('/api/feedback', {
@@ -119,8 +160,10 @@ export function useDashboard() {
     error,
     scanMode,
     scanNote,
+    scanProgress,
     adminKey,
     setAdminKey,
+    clearAdminKey,
     load,
     scan,
     sendFeedback,

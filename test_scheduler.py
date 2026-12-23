@@ -297,6 +297,33 @@ class SchedulerCase(unittest.TestCase):
         self.assertEqual(cfg.scheduler_daily_time, "07:30")
         self.assertEqual(cfg.scheduler_weekly_day, "sun")
 
+    def test_notify_failure_does_not_break_daily_task(self):
+        """推送通道出错(超时/网络)不能拖垮日报任务本身。"""
+        import notify
+        seed_day(self.conn, DATE)
+
+        class BoomNotifier(notify.Notifier):
+            name = "boom"
+
+            def available(self):
+                return True
+
+            def send(self, title, content):
+                raise TimeoutError("push timeout")
+
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "LLM_API_KEY")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(notify, "get_notifier", return_value=BoomNotifier()):
+            res = scheduler.run_due(self.db, now=datetime(2026, 12, 21, 9, 5),
+                                    cfg=self.cfg, log_path=self.log_path)
+        by_task = {r["task"]: r for r in res["results"]}
+        self.assertEqual(by_task["daily"]["status"], "degraded_no_token")
+        self.assertIsNotNone(storage.get_daily_report(self.conn, DATE))
+        with open(self.log_path, encoding="utf-8") as f:
+            log = f.read()
+        self.assertIn("通知发送(channel=boom)", log)
+        self.assertIn("TimeoutError", log)
+
 
 if __name__ == "__main__":
     unittest.main()

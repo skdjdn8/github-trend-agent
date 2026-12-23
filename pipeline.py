@@ -6,13 +6,30 @@ import storage
 
 
 def parse_created_at(value):
+    """解析 created_at;缺失/非法返回 None(不抛异常,避免一条坏数据拖垮整轮)。"""
     if isinstance(value, datetime):
         dt = value
+    elif isinstance(value, str) and value:
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
     else:
-        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
+
+
+def drop_invalid_created_at(rows):
+    """拆出缺/坏 created_at 的行:返回 (有效行, 被跳过的 full_name 列表)。"""
+    valid, bad = [], []
+    for r in rows:
+        if parse_created_at(r.get("created_at")) is None:
+            bad.append(r.get("full_name"))
+        else:
+            valid.append(r)
+    return valid, bad
 
 
 def record_tier1(conn, rows, now, tier2_by_name=None):
@@ -21,7 +38,9 @@ def record_tier1(conn, rows, now, tier2_by_name=None):
     tier2_by_name = tier2_by_name or {}
     repo_ids = {}
     for r in rows:
-        created = parse_created_at(r["created_at"])
+        created = parse_created_at(r.get("created_at"))
+        if created is None:
+            continue      # 缺/坏 created_at 的行无法分桶/算龄,跳过(调用方负责提示)
         rid = storage.upsert_repo(conn, {
             "full_name": r["full_name"],
             "github_id": r.get("id"),

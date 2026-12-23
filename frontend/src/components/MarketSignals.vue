@@ -11,7 +11,7 @@ function levelBadge(level: MarketSignal['level']): string {
 
 <template>
   <div class="card">
-    <h2>技术栈需求 <span class="muted">就业市场对这个语言的需求趋势</span></h2>
+    <h2>技术栈需求 <span class="muted">这个语言方向的需求趋势（人工维护的信号表）</span></h2>
     <ul class="repo-list">
       <li v-for="(sig, stack) in signals" :key="stack" class="repo-item">
         <span class="name">{{ stack }}</span>

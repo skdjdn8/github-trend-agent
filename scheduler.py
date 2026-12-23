@@ -135,7 +135,11 @@ def _push_daily(conn, date, cfg, log_path=None):
         log_line(cfg, f"通知跳过: {notifier.name} 未配置", log_path)
         return None
     title, content = notify.build_daily_digest(report)
-    result = notifier.send(title, content)
+    try:
+        result = notifier.send(title, content)
+    except Exception as e:
+        # 推送失败(网络/超时/非 JSON 响应)不能拖垮日报任务:如实记录,任务本身仍算成功
+        result = {"ok": False, "channel": notifier.name, "error": f"{type(e).__name__}: {e}"}
     log_line(cfg, f"通知发送(channel={notifier.name}): {json.dumps(result, ensure_ascii=False)}", log_path)
     return result
 
@@ -149,7 +153,10 @@ def _push_weekly(conn, week, cfg, log_path=None):
         log_line(cfg, f"通知跳过: {notifier.name} 未配置", log_path)
         return None
     title, content = notify.build_weekly_digest(report)
-    result = notifier.send(title, content)
+    try:
+        result = notifier.send(title, content)
+    except Exception as e:
+        result = {"ok": False, "channel": notifier.name, "error": f"{type(e).__name__}: {e}"}
     log_line(cfg, f"通知发送(channel={notifier.name}): {json.dumps(result, ensure_ascii=False)}", log_path)
     return result
 
