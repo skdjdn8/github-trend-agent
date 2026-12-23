@@ -10,7 +10,7 @@ from datetime import date as date_cls, datetime, timedelta, timezone
 
 DEFAULT_DB_REL = os.path.join("data", "trend_agent.db")
 ENV_DB = "TREND_AGENT_DB"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # ---------------- schema ----------------
 _MIGRATION_V1 = """
@@ -27,8 +27,6 @@ CREATE TABLE IF NOT EXISTS repos (
     forks           INTEGER,
     trend_score     REAL,
     gate_result     TEXT,
-    stock_tier      TEXT,
-    content_hash    TEXT,
     first_seen_at   TEXT,
     last_seen_at    TEXT,
     updated_at      TEXT
@@ -231,7 +229,23 @@ CREATE INDEX IF NOT EXISTS idx_flywheel_events_date ON flywheel_events(date, act
 CREATE INDEX IF NOT EXISTS idx_labels_source ON labels(source);
 """
 
-_MIGRATIONS = [(1, _MIGRATION_V1), (2, _MIGRATION_V2), (3, _MIGRATION_V3)]
+def _migration_v4_drop_dead_columns(conn):
+    """v4:移除从未使用的死列 stock_tier / content_hash(若存在,兼容老库)。
+
+    新库由 V1 直接建不含这两列;老库在 v3 上还带着,这里条件删除。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(repos)").fetchall()}
+    for c in ("stock_tier", "content_hash"):
+        if c in cols:
+            conn.execute(f"ALTER TABLE repos DROP COLUMN {c}")
+
+
+_MIGRATIONS = [
+    (1, _MIGRATION_V1),
+    (2, _MIGRATION_V2),
+    (3, _MIGRATION_V3),
+    (4, _migration_v4_drop_dead_columns),
+]
 
 
 def resolve_db_path(cli_db=None, env=None, base_dir=None):
@@ -266,7 +280,10 @@ def init_db(conn):
     version = int(cur[0]) if cur else 0
     for ver, script in _MIGRATIONS:
         if version < ver:
-            conn.executescript(script)
+            if callable(script):
+                script(conn)          # 支持 Python 迁移(条件 DROP COLUMN 等)
+            else:
+                conn.executescript(script)
             conn.execute(f"PRAGMA user_version = {int(ver)}")
             conn.commit()
             version = ver

@@ -29,6 +29,7 @@ const {
   clearAdminKey,
   load,
   scan,
+  resumeScan,
   sendFeedback,
 } = useDashboard()
 
@@ -40,7 +41,10 @@ watch(error, (e) => {
   if (e && (e.status === 401 || e.status === 503)) showKeyInput.value = true
 })
 
-onMounted(load)
+onMounted(() => {
+  load()
+  resumeScan()
+})
 </script>
 
 <template>

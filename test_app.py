@@ -44,7 +44,8 @@ class WebAPICase(unittest.TestCase):
             deadline = time.time() + timeout
             job = None
             while time.time() < deadline:
-                job = self.client.get(f"/api/scan/{job_id}").json()
+                job = self.client.get(f"/api/scan/{job_id}",
+                                      headers={"X-Admin-Key": "test-key"}).json()
                 if job["status"] in ("done", "error"):
                     return job
                 time.sleep(0.05)
@@ -163,6 +164,26 @@ class WebAPICase(unittest.TestCase):
         job = self._scan("offline")
         self.assertEqual(job["status"], "done")
         self.assertEqual(job["result"]["mode"], "offline")
+
+    def test_scan_poll_requires_admin_key(self):
+        # GET /api/scan/{id} 也会返回内部日期/状态,需管理密钥
+        self.assertEqual(self.client.get("/api/scan/someid").status_code, 401)
+
+    def test_concurrent_scan_rejected(self):
+        # 单飞闸门:已有扫描在跑时,再 POST 一个应返回 409
+        with app_module._JOBS_LOCK:
+            app_module._JOBS["fakerunning"] = {
+                "job_id": "fakerunning", "status": "running", "phase": "x",
+                "progress": 0, "started_at": "", "finished_at": None,
+                "result": None, "error": None, "log": None,
+            }
+        try:
+            r = self.client.post("/api/scan?mode=offline", headers={"X-Admin-Key": "test-key"})
+            self.assertEqual(r.status_code, 409)
+            self.assertIn("fakerunning", r.json()["detail"])
+        finally:
+            with app_module._JOBS_LOCK:
+                app_module._JOBS.pop("fakerunning", None)
 
     def test_flywheel_and_profile(self):
         self._scan()

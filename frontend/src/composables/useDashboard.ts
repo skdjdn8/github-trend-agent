@@ -16,6 +16,8 @@ import type {
  * 组件只消费返回的状态，不再各自手写 try/catch/finally。
  */
 const ADMIN_KEY_STORAGE = 'trend_agent_admin_key'
+const ACTIVE_JOB_STORAGE = 'trend_agent_active_job'
+const SCAN_POLL_TIMEOUT_MS = 10 * 60 * 1000   // 轮询上限 10 分钟,避免网络 stall 时 UI 永久卡住
 
 export function useDashboard() {
   const repos = ref<Overview['repos']>([])
@@ -93,6 +95,26 @@ export function useDashboard() {
     }
   }
 
+  async function pollJob(jobId: string): Promise<ScanJob | null> {
+    // 轮询到 done/error;超时或失败返回 null(不抛,由调用方决定提示)
+    const deadline = Date.now() + SCAN_POLL_TIMEOUT_MS
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 800))
+      const job = await fetchJSON<ScanJob>(`/api/scan/${jobId}`, { headers: adminHeaders() })
+      scanProgress.value = job.phase || '运行中'
+      if (job.status === 'done' || job.status === 'error') return job
+      if (Date.now() > deadline) {
+        error.value = {
+          kind: 'http',
+          status: 408,
+          message: '扫描超时(仍在后台运行,稍后刷新页面查看)',
+          context: '/api/scan',
+        } satisfies DashboardError
+        return null
+      }
+    }
+  }
+
   async function scan(): Promise<void> {
     if (!requireLocalKey('/api/scan')) return
     scanning.value = true
@@ -103,24 +125,50 @@ export function useDashboard() {
         method: 'POST',
         headers: adminHeaders(),
       })
-      // 轮询后台任务,直到 done/error;扫描(真实 + LLM)可能耗时几分钟
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 800))
-        const job = await fetchJSON<ScanJob>(`/api/scan/${job_id}`)
-        scanProgress.value = job.phase || '运行中'
-        if (job.status === 'done') {
-          scanMode.value = job.result?.mode ?? 'auto'
-          scanNote.value = job.result?.note ?? ''
-          break
-        }
-        if (job.status === 'error') {
-          throw {
-            kind: 'http',
-            status: 500,
-            message: job.error || '扫描失败',
-            context: '/api/scan',
-          } satisfies DashboardError
-        }
+      localStorage.setItem(ACTIVE_JOB_STORAGE, job_id)
+      const job = await pollJob(job_id)
+      localStorage.removeItem(ACTIVE_JOB_STORAGE)
+      if (job == null) return
+      if (job.status === 'done') {
+        scanMode.value = job.result?.mode ?? 'auto'
+        scanNote.value = job.result?.note ?? ''
+      } else {
+        error.value = {
+          kind: 'http',
+          status: 500,
+          message: job.error || '扫描失败',
+          context: '/api/scan',
+        } satisfies DashboardError
+      }
+      await load()
+    } catch (e) {
+      error.value = e as DashboardError
+    } finally {
+      scanning.value = false
+      scanProgress.value = ''
+    }
+  }
+
+  /** 页面刷新后,若上一次扫描还在后台跑,恢复轮询(不再丢失 job_id)。 */
+  async function resumeScan(): Promise<void> {
+    const jobId = localStorage.getItem(ACTIVE_JOB_STORAGE)
+    if (!jobId || !adminKey.value) return
+    localStorage.removeItem(ACTIVE_JOB_STORAGE)
+    scanning.value = true
+    scanProgress.value = '恢复中'
+    try {
+      const job = await pollJob(jobId)
+      if (job == null) return
+      if (job.status === 'done') {
+        scanMode.value = job.result?.mode ?? 'auto'
+        scanNote.value = job.result?.note ?? ''
+      } else {
+        error.value = {
+          kind: 'http',
+          status: 500,
+          message: job.error || '扫描失败',
+          context: '/api/scan',
+        } satisfies DashboardError
       }
       await load()
     } catch (e) {
@@ -166,6 +214,7 @@ export function useDashboard() {
     clearAdminKey,
     load,
     scan,
+    resumeScan,
     sendFeedback,
   }
 }

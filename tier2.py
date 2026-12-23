@@ -159,16 +159,9 @@ def fetch_issues(full_name, token, fetch=None):
     return {"status": "ok", "error": None, "truncated": truncated, **parsed}
 
 
-def fetch_releases(full_name, token, fetch=None):
-    fetch = fetch or github_api.gh_get
-    url = f"{API}/repos/{full_name}/releases?per_page=100"
-    data, err = _call(url, token, fetch)
-    if err:
-        return _missing(err)
-    if not isinstance(data, list):
-        return _missing("unexpected releases payload")
+def _sum_downloads(items):
     downloads = 0
-    for rel in data:
+    for rel in items or []:
         if not isinstance(rel, dict):
             continue
         for asset in rel.get("assets") or []:
@@ -177,7 +170,22 @@ def fetch_releases(full_name, token, fetch=None):
                     downloads += int(asset.get("download_count") or 0)
                 except (TypeError, ValueError):
                     pass
-    return {"status": "ok", "error": None, "release_count": len(data), "downloads": downloads}
+    return downloads
+
+
+def fetch_releases(full_name, token, fetch=None):
+    """releases 是 downloads(生产采用)的真实来源,按页聚合;被截断则标记。"""
+    fetch = fetch or github_api.gh_get
+    url = f"{API}/repos/{full_name}/releases?per_page=100"
+    items, err, truncated = _paginate(url, token, fetch)
+    downloads = _sum_downloads(items)
+    if err:
+        if items:
+            return {"status": "ok", "error": None, "release_count": len(items),
+                    "downloads": downloads, "truncated": True, "pagination_error": err}
+        return _missing(err)
+    return {"status": "ok", "error": None, "release_count": len(items),
+            "downloads": downloads, "truncated": truncated}
 
 
 def fetch_readme(full_name, token, fetch=None, max_chars=20000):
@@ -244,7 +252,7 @@ def deep_dive_repo(full_name, token, now, fetch=None, dependents_adapter=None):
     # 翻页到上限仍被截断的字段(大仓库不再静默钉在 100 封顶)
     out["truncated_fields"] = [
         name for name, res in [("contributors", contributors), ("commits", commits),
-                               ("issues", issues)]
+                               ("issues", issues), ("releases", releases)]
         if isinstance(res, dict) and res.get("truncated")
     ]
     return out

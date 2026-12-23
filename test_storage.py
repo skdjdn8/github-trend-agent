@@ -38,6 +38,13 @@ class TestSchema(TempDbCase):
 
     def test_resolve_db_path_priority(self):
         self.assertEqual(storage.resolve_db_path("x.db", env={"TREND_AGENT_DB": "y.db"}), "x.db")
+
+    def test_v4_drops_dead_repo_columns(self):
+        # stock_tier / content_hash 已从 schema 移除(v4 迁移,含老库兼容)
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(repos)").fetchall()}
+        self.assertNotIn("stock_tier", cols)
+        self.assertNotIn("content_hash", cols)
+        self.assertIn("full_name", cols)
         self.assertEqual(storage.resolve_db_path(None, env={"TREND_AGENT_DB": "y.db"}), "y.db")
         default = storage.resolve_db_path(None, env={})
         self.assertTrue(default.endswith(os.path.join("data", "trend_agent.db")))

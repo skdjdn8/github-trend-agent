@@ -20,12 +20,14 @@
 """
 from __future__ import annotations
 
+import io
 import logging
 import os
 import secrets
 import threading
 import time
 import uuid
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
@@ -336,13 +338,21 @@ def post_feedback(item: FeedbackIn):
 # ---------------- 扫描后台任务 ----------------
 # 批处理(真实扫描 + 两级 LLM)可能跑几分钟,不能阻塞在请求线程里。
 # 用进程内任务表 + 后台线程执行,前端拿到 job_id 后轮询 GET /api/scan/{job_id} 看进度。
+# 局限(单机自托管可接受):任务表在进程内存里(重启即丢),不做分布式/持久化队列。
 _JOBS: dict = {}
 _JOBS_LOCK = threading.Lock()
+_MAX_JOBS = 50          # 防止反复扫描导致任务表无限增长
 
 
 def _new_scan_job() -> str:
     job_id = uuid.uuid4().hex[:12]
     with _JOBS_LOCK:
+        # 超出上限时按插入顺序删除已结束的旧任务(保留 running)
+        for old_id in list(_JOBS):
+            if len(_JOBS) < _MAX_JOBS:
+                break
+            if _JOBS[old_id]["status"] != "running":
+                _JOBS.pop(old_id, None)
         _JOBS[job_id] = {
             "job_id": job_id,
             "status": "running",
@@ -352,6 +362,7 @@ def _new_scan_job() -> str:
             "finished_at": None,
             "result": None,
             "error": None,
+            "log": None,
         }
     return job_id
 
@@ -359,6 +370,15 @@ def _new_scan_job() -> str:
 def _set_job(job_id: str, **kw) -> None:
     with _JOBS_LOCK:
         _JOBS[job_id].update(kw)
+
+
+def _active_scan_job_id() -> str | None:
+    """返回当前正在跑的扫描 job_id;没有则 None。单飞闸门:同一时间只允许一个扫描。"""
+    with _JOBS_LOCK:
+        for jid, j in _JOBS.items():
+            if j["status"] == "running":
+                return jid
+    return None
 
 
 def _scan_summary(rc: int, smode: str, note: str):
@@ -369,7 +389,6 @@ def _scan_summary(rc: int, smode: str, note: str):
             "rc": rc,
             "mode": smode,
             "note": note,
-            "db_path": _db_path(),
             "daily_dates": daily_dates,
             "weekly_weeks": sorted({weekly.week_key(d) for d in daily_dates}),
         }
@@ -378,7 +397,7 @@ def _scan_summary(rc: int, smode: str, note: str):
 
 
 def _run_scan_job(job_id: str, mode: str) -> None:
-    """后台线程执行扫描;通过 _set_job 更新进度/结果。"""
+    """后台线程执行扫描;stdout 捕获进日志/任务,rc!=0 视为失败(不再假报 done)。"""
     cfg = _cfg()
     now = _now()
     token = os.environ.get("GH_TOKEN")
@@ -392,29 +411,45 @@ def _run_scan_job(job_id: str, mode: str) -> None:
         _set_job(job_id, **payload)
 
     do_real = (mode == "real") or (mode not in ("offline", "m3") and bool(token))
+    buf = io.StringIO()
     try:
-        if do_real:
-            if not token:
-                _set_job(job_id, status="error", finished_at=_now().isoformat(),
-                         error="未配置 GH_TOKEN,无法真实扫描")
-                return
-            import main as main_mod
-            rc = main_mod._run_real(cfg, now, progress=prog)
-            _set_job(job_id, status="done", finished_at=_now().isoformat(), progress=100,
-                     phase="完成", result=_scan_summary(
-                         rc, "real", "真实 GitHub 扫描(GH_TOKEN 已配置)"))
-        else:
-            prog("离线闭环", 0, 1)
-            seed_data = _seed()
-            rc = offline.run_offline_m3(cfg, now, seed_data=seed_data) if mode == "m3" \
-                else offline.run_offline(cfg, now, seed_data=seed_data)
-            _set_job(job_id, status="done", finished_at=_now().isoformat(), progress=100,
-                     phase="完成", result=_scan_summary(
-                         rc, "offline",
-                         "离线演示数据(未配置 GH_TOKEN 或显式 offline);配置 GH_TOKEN 后跑真实扫描"))
+        with redirect_stdout(buf):
+            if do_real:
+                if not token:
+                    _set_job(job_id, status="error", finished_at=_now().isoformat(),
+                             error="未配置 GH_TOKEN,无法真实扫描")
+                    return
+                import main as main_mod
+                rc = main_mod._run_real(cfg, now, progress=prog)
+                if rc != 0:
+                    _set_job(job_id, status="error", finished_at=_now().isoformat(),
+                             error=f"真实扫描失败(退出码 rc={rc}),详见日志")
+                    return
+                _set_job(job_id, status="done", finished_at=_now().isoformat(), progress=100,
+                         phase="完成", result=_scan_summary(
+                             rc, "real", "真实 GitHub 扫描(GH_TOKEN 已配置)"))
+            else:
+                prog("离线闭环", 0, 1)
+                seed_data = _seed()
+                rc = offline.run_offline_m3(cfg, now, seed_data=seed_data) if mode == "m3" \
+                    else offline.run_offline(cfg, now, seed_data=seed_data)
+                if rc != 0:
+                    _set_job(job_id, status="error", finished_at=_now().isoformat(),
+                             error=f"离线扫描失败(退出码 rc={rc}),详见日志")
+                    return
+                _set_job(job_id, status="done", finished_at=_now().isoformat(), progress=100,
+                         phase="完成", result=_scan_summary(
+                             rc, "offline",
+                             "离线演示数据(未配置 GH_TOKEN 或显式 offline);配置 GH_TOKEN 后跑真实扫描"))
     except Exception as e:
         _set_job(job_id, status="error", finished_at=_now().isoformat(),
                  error=f"{type(e).__name__}: {e}")
+    finally:
+        log_text = buf.getvalue()
+        if log_text:
+            # 扫描诊断(原 print → stdout)现在落进 /api/logs 的文件,后台也能查到
+            logger.info("扫描 job=%s 输出:\n%s", job_id, log_text[-20000:])
+            _set_job(job_id, log=log_text[-8000:])
 
 
 @app.post("/api/scan", dependencies=[Depends(require_admin)], status_code=202)
@@ -425,14 +460,17 @@ def scan(mode: str = "auto"):
     - mode="offline"/"m3"  强制离线演示(fixture + mock LLM)
     - mode="auto"(默认)  有 GH_TOKEN 跑真实,否则降级离线(明确标注)
     """
+    active = _active_scan_job_id()
+    if active:
+        raise HTTPException(status_code=409, detail=f"已有扫描进行中(job_id={active}),请等待完成")
     job_id = _new_scan_job()
     threading.Thread(target=_run_scan_job, args=(job_id, mode), daemon=True).start()
     return {"job_id": job_id, "status": "running"}
 
 
-@app.get("/api/scan/{job_id}")
+@app.get("/api/scan/{job_id}", dependencies=[Depends(require_admin)])
 def scan_status(job_id: str):
-    """查询某次扫描任务的状态/进度/结果。"""
+    """查询某次扫描任务的状态/进度/结果(需管理密钥,结果含数据日期等内部信息)。"""
     with _JOBS_LOCK:
         job = _JOBS.get(job_id)
     if job is None:

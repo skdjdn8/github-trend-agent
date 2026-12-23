@@ -130,6 +130,20 @@ class TestTier2Fetchers(unittest.TestCase):
         self.assertIn("contributors", d["truncated_fields"])
         self.assertNotIn("issues", d["truncated_fields"])
 
+    def test_releases_paginate_and_mark_truncated(self):
+        # 第一页满 100 → 翻页;第二页不满 → 汇总 downloads,不截断
+        calls = []
+        def fetch(url, token):
+            calls.append(url)
+            if "page=2" in url:
+                return [{"assets": [{"download_count": 100}]}]
+            return [{"assets": [{"download_count": 1}]} for _ in range(100)]
+        res = tier2.fetch_releases("a/r", None, fetch)
+        self.assertEqual(res["downloads"], 200)        # 100×1 + 1×100
+        self.assertEqual(res["release_count"], 101)
+        self.assertFalse(res["truncated"])
+        self.assertEqual(len(calls), 2)
+
     def test_deep_dive_missing_is_none_not_zero(self):
         fetch = make_fetch({}, {
             "/contributors": github_api.GhError("403", status=403),
