@@ -237,6 +237,9 @@ def generate_daily(conn, date, cfg=None, provider=None, market=None, report_dir=
     if prof:
         pref_fn = lambda it: profile_mod.boost_for_row(it, prof)  # noqa: E731
     drawn = explore.draw(conn, date=date, n=q_exp, exclude=top_names, pref_fn=pref_fn)
+    # 幂等缓存(last_draw)可能返回与当日热点/值得关注重叠的旧抽取项(数据变化后同日重生成);
+    # 剔除避免同一项目跨栏重复。
+    drawn = [it for it in drawn if it.get("full_name") not in top_names]
     explore_selected = []
     for item in drawn:
         entry = _explore_entry(conn, item, rows_by_name, date)

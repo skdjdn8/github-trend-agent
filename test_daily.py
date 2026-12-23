@@ -214,6 +214,17 @@ class TestDailyOutput(DailyCase):
                    for k in ("new_faces", "familiar", "explore")}
         self.assertEqual(names_a, names_b)
 
+    def test_cached_explore_draw_overlapping_top_is_filtered(self):
+        # 模拟同日重生成:last_draw 缓存了已在热点里的项目 → 不应跨栏重复
+        explore._set_last_draw(self.conn, DATE, [{
+            "repo_id": 1, "full_name": "ziglang/zig", "lang": "Zig", "lang_bucket": "其他",
+            "seed_rank": None, "draw_count": 1, "cycle": 0, "last_drawn_date": DATE,
+            "source": "seed",
+        }])
+        report = self._generate()
+        names = [x["full_name"] for x in report["columns"]["explore"]]
+        self.assertNotIn("ziglang/zig", names)
+
     def test_empty_data_report(self):
         with tempfile.TemporaryDirectory() as td:
             db = os.path.join(td, "empty.db")
